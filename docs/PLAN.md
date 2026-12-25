@@ -1,160 +1,158 @@
-# Perceptor — Hardware Research & Architecture Plan
+# Perceptor — Empirical Hardware Research & Architecture Plan
 
 ## 1. Problem Statement
 
-macOS puts the display to sleep after a short idle timeout (`displaysleep`, e.g., 3 minutes) whenever there is no keyboard or mouse input. Reading long articles, papers, or code without touching the trackpad/keyboard triggers premature dimming and screen lock. Disabling display sleep wastes battery and leaves the machine unlocked when you walk away.
+macOS puts the display to sleep after a short idle timeout (`displaysleep`, currently **3 minutes** on both AC and Battery on this machine) whenever there is no keyboard or mouse input. Reading long articles, papers, or code without touching the keyboard/mouse triggers dimming (`t = 180s`) and display sleep (`t = 190s`). Disabling display sleep wastes battery and creates a security risk when you walk away.
 
-**Goal:** A tiny, 100% local background service for Apple Silicon Macs (M2–M4+) that detects when *you* are looking at the screen and extends display wakefulness — while imposing virtually zero CPU/battery overhead and respecting privacy.
-
----
-
-## 2. Live Hardware Findings (Measured on Apple M4 Pro, macOS 26.6.2)
-
-We probed the IOKit registry, SPU HID stack, power management preferences, displays, and cameras directly on this machine. Key empirical discoveries:
-
-1. **All SPU Hardware Sensors Are Accessible Without Root (`sudo`)**
-   Direct `IOHIDManager` / `IORegistryEntrySetCFProperty` tests on `AppleSPUHIDDriver` succeeded unprivileged (`ok=8 fail=0`), streaming live reports at:
-   - **3-axis Accelerometer** (`0xFF00 / 0x03`): ~100 Hz (22-byte reports)
-   - **3-axis Gyroscope** (`0xFF00 / 0x09`): ~100 Hz
-   - **Ambient Light & Color Sensor (`AppleSPUVD6286`)** (`0xFF00 / 0x04`): ~10 Hz + `CurrentLux` readable directly from IOKit
-   - **Lid Angle Sensor (`las`)** (`0x0020 / 0x008A`): feature report readable on demand
-   - *Compatibility note:* All M2, M3, and M4 MacBook Air/Pro models (plus 14"/16" M1 Pro/Max) contain this SPU IMU + lid angle + ALS stack. Original 2020 M1 Air / 13" M1 Pro lack the SPU IMU.
-
-2. **Clamshell / External Monitor Setup Is Critical**
-   On this machine right now, `AppleClamshellState = Yes`, the built-in display and built-in `MacBook Pro Camera` are suspended, `CurrentLux = 0`, and the active setup is an external 4K display (`DELL P3223QE`) with an external USB webcam (`Logitech Webcam C925e`), external keyboard (`Flow84@Lofree`), and BLE mouse (`MX Master 3`).
-   - Any design relying solely on MacBook bezel sensors (ALS, trackpad, built-in camera) fails completely in clamshell mode.
-   - Continuity Camera (`iPhone Camera`) also enumerates as an external video device — Perceptor **must explicitly exclude Continuity Camera** so it never wakes or hijacks your phone.
-
-3. **Zero-Cost Idle & Timeout Inspection**
-   - `IOHIDSystem` exposes nanosecond-accurate `HIDIdleTime` with zero permissions.
-   - `/Library/Preferences/com.apple.PowerManagement.plist` stores exact AC & Battery `Display Sleep Timer` values (currently `3` minutes on both), and `IOPSCopyPowerSourcesInfo()` identifies AC vs. Battery instantaneously.
-   - `IOPMAssertionDeclareUserActivity` cleanly resets macOS's native display idle timer (identical to a keypress/mouse move) without creating a stuck indefinite sleep-prevention assertion.
+**Goal:** An ultra-lightweight, 100% local background service for Apple Silicon Macs (**M2–M4+**) that detects when *you* are looking at the screen and keeps it awake — otherwise lets macOS dim and lock right on schedule — with virtually **0% CPU/battery impact**.
 
 ---
 
-## 3. Honest Verdict: Can We Avoid the Camera?
+## 2. Empirical Hardware Findings (Measured Live on Apple M4 Pro, macOS 26.6.2)
 
-**Short answer: Not reliably if you want true "I'm sitting still and looking at the screen" detection — especially on a desk or in clamshell mode.**
+We ran live non-intrusive experiments directly on this MacBook Pro (currently in clamshell mode with a Dell P3223QE 4K monitor, Logitech C925e USB webcam, Scarlett Solo 4th Gen, Flow84@Lofree keyboard, and MX Master 3 mouse). Every decision below is backed by hard measurements:
 
-Here is every sensor on M2–M4 MacBooks evaluated honestly:
+### A. Non-Camera Sensors — What Works vs. What Fails
 
-| Sensor / Signal | Clamshell Mode? | Still Reader on Desk? | Still Reader on Lap? | Detects Gaze ("Looking")? | Detects "*Me*"? | Notes & Trade-offs |
-|---|---|---|---|---|---|---|
-| **HID Idle Time** (`IOHIDSystem`) | Yes | Trigger | Trigger | No | No | Core zero-power scheduler gate |
-| **SPU IMU** (Accel + Gyro) | Weak (desk only) | **No** (noise floor if hands off desk) | **Yes** (breathing / micro-sway) | No | No | Zero LED, zero root, great Tier-1 check when open |
-| **Lid Angle Sensor** (`las`) | Detects closed | Only on lid move | Only on lid move | No | No | Zero-cost context gate |
-| **Ambient Light Sensor** (`als`) | **No** (covered = 0 lux) | **No** (still body = ~0 Δlux; clouds/screen content cause false positives) | **No** | No | No | Too noisy alone; minor context cue only |
-| **Trackpad Raw Touch** | **No** (closed) | Yes *only if* palm/finger rests | Yes *if* finger rests | No | No | Great Tier-1 shortcut when open (resting finger does not reset macOS idle timer) |
-| **BLE RSSI** (Watch / iPhone / AirPods) | Yes | **No** (phone left on desk = false positive; phone in other room = false negative) | Partial | No | Partial | Useful optional **walk-away** negative signal, unreliable as sole presence signal |
-| **Ultrasonic Sonar** (18–20 kHz Speaker + Mic) | Fragile | Detects body/chest breathing | Yes | **No** (body ≠ gaze) | No | Triggers macOS orange mic indicator, breaks with AirPods/USB DACs, audible to pets/young ears — **worse UX than brief camera snapshot** |
-| **Wi-Fi CSI** | N/A | N/A | N/A | No | No | Locked down in Apple Silicon Wi-Fi drivers; infeasible natively |
-| **Camera (Idle-Gated Single Snapshot + ANE Vision)** | **Yes** (uses USB webcam when clamshell, built-in when open) | **Yes** | **Yes** | **Yes** (head yaw/pitch/roll + eye/face landmarks) | **Optional Yes** (local face embedding) | **Only sensor that truly solves the problem.** Camera is OFF >99.5% of the time; brief ~0.4–0.6s green LED pulse only right before screen would sleep |
+| Sensor / Signal | Non-Root / Zero TCC? | Measured Reality on M4 Pro (macOS 26.6.2) | Laptop Mode (Lid Open) | Clamshell Mode (Lid Closed) | Verdict |
+|---|---|---|---|---|---|
+| **HID Idle Time** (`IOHIDSystem`) | Yes | Nanosecond-accurate idle timer; agrees with `CGEventSource` within 0.14s. | **Core trigger** | **Core trigger** | **GO** |
+| **Clamshell & Lid Angle** (`IOPMrootDomain` + `0x0020/0x8A`) | Yes | `AppleClamshellState=1`; MagAlpha `ma781` lid angle reads `359°` closed (wraps mod 360° → normalize `>350 ? a-360 : a`). | **Mode gate** | **Mode gate** | **GO** |
+| **Trackpad Raw Multitouch** (`MultitouchSupport.framework`) | Yes (`dlopen`, 0 TCC) | Resolves cleanly on arm64 macOS 26.6.2; detects resting palm/finger (which does *not* reset macOS idle timer). `0` frames in clamshell. | **Tier-1 Primary** | N/A (closed) | **GO (Laptop mode)** |
+| **SPU Accelerometer** (`0xFF00/3`, Bosch BMI286, M2–M4+) | Yes | 22B HID report (`int32_le` Q16.16 in g). Desk noise floor = **1.34 mg** RMS; 1.5s burst CPU = **2.7 ms** (0.18% of 1 core). **CRITICAL GOTCHA:** `IOHIDDeviceClose` & `ReportingState=0` do *not* stop SPU streaming — must explicitly write **`ReportInterval=0`** or it leaks 50–100 Hz forever! | **Tier-1 Burst** (catches lap sway/breathing/desk touch) | Weak (closed Mac sits untouched on desk) | **GO (Laptop mode)** |
+| **SPU Gyroscope** (`0xFF00/9`, Bosch BMI286) | Yes | Coarse `0.061 deg/s` LSB, `0.130 deg/s` RMS floor; adds nothing over accel. | Redundant | No | **NO-GO** |
+| **Ambient Light Sensor** (`AppleSPUVD6286` `CurrentLux`) | Yes | Already polled by `WindowServer` at 2.6 Hz (zero extra power). `CurrentLux = 0` in clamshell. Too noisy standalone for still readers (clouds/screen brightness). | Context cue only (e.g., dark-room detection) | N/A (`0 lux`) | **Context only** |
+| **Bluetooth / BLE RSSI** | **No** (BT TCC required) | `MX Master 3` exposes no RSSI; passive Continuity BLE RSSI for iPhone was frozen between beacons and swung **11 dB** (`-54` to `-65 dBm`) while stationary. Fails if phone stays on desk; cannot detect gaze. | Unreliable | Unreliable | **NO-GO** |
+| **Ultrasonic Sonar** (18–20 kHz Speaker + Mic) | **No** (Mic TCC + orange dot) | Clamshell **physically disconnects** built-in mic; `Logitech C925e` caps at **32 kHz (16 kHz Nyquist)** — physically cannot sample 18–22 kHz; conflicts with AirPods/Scarlett Solo; forces permanent orange mic privacy dot. | Bad UX / breaks with AirPods | Physically impossible | **HARD NO-GO** |
+| **Wi-Fi CSI** | N/A | Locked down in Apple Silicon Wi-Fi drivers; requires external ESP32 hardware. | Infeasible | Infeasible | **HARD NO-GO** |
+| **macOS PrivateFrameworks** (`AttentionAwareness`, `Proximity`, `WirelessProximity`, `SensorAccess`) | **No** | Verified read-only: `AttentionAwareness` returns `supportedEvents = 0x0` (entitlement-gated + camera-backed anyway); `Proximity` (`PRRangingDevice.isSupported = 0`, no UWB on M4 Pro MBP); `WirelessProximity` (`supportsRanging = 0`); `SensorAccess` is iOS indicator policy only. | Unavailable | Unavailable | **HARD NO-GO** |
 
-### Why Camera Isn't Battery-Costly (When Done Right)
+### B. Honest Answer: Can We Avoid the Camera?
 
-Continuous camera tracking (30 FPS) drains 1.5–3W nonstop. **Perceptor never streams.**
+**No — not if you want reliable "I'm sitting still and looking at the screen" detection.**
 
-Instead, Perceptor is **idle-gated**:
-- While you type/scroll/move the mouse, Perceptor is completely asleep (0.0% CPU, 0 camera wakeups).
-- It wakes up only when `HIDIdleTime` reaches `displaysleep - 25s` (e.g., at `2m 35s` of a 3-minute timeout).
-- If Tier-1 non-camera sensors (trackpad touch, IMU lap sway, lid movement) already confirm presence → **camera is never opened**.
-- Only when you are completely motionless right before sleep does Perceptor capture **1 auto-exposed 640×480 frame** (~400–600 ms camera on-time), run Apple Vision on the Apple Neural Engine (~10 ms), immediately shut down the camera, and zero the buffer in RAM.
+- **When your MacBook is open on your lap or your hand rests on the trackpad**, Tier-1 non-camera sensors (`MultitouchSupport` resting touch + 1.5s SPU Accelerometer lap/desk sway) can confirm presence with **zero camera usage and zero LEDs**.
+- **When you are sitting motionless reading at a desk — and especially in clamshell mode with your Dell 4K monitor — there is NO non-camera sensor on an M2–M4 Mac that can distinguish "you calmly reading" from "you walked out of the room."**
+- The **only** sensor on the machine that can actually verify both **attention/gaze ("looking at the screen")** and optionally **identity ("detect *me*")** is an **idle-gated, single-frame camera snapshot** processed locally on the **Apple Neural Engine (ANE)**.
 
-**Battery Math (30 minutes of completely motionless hands-free reading):**
-- ~12 single-frame checks × 0.5 s × ~1.5 W = **9 Joules = 0.0025 Wh**
-- On a 72–100 Wh MacBook Pro battery: **~0.003% battery per 30 minutes** (< 0.05% over an entire 8-hour day).
-- By contrast, leaving the display on for just 10 extra minutes after walking away wastes ~1.5 Wh (~500× more energy).
+### C. Why Idle-Gated Single-Frame Camera Is Neither Battery-Costly Nor Creepy
+
+1. **Zero Streaming — Off >99.5% of the Time**:
+   - While you are typing, scrolling, or moving the mouse, Perceptor is completely asleep (**0.0% CPU, 0 wakeups, camera OFF**).
+   - It wakes up **only** 15 seconds before macOS would dim the display (e.g., at `t = 165s` on your 3-minute `displaysleep`).
+   - If Tier-1 sensors (open laptop trackpad touch or IMU lap movement) already confirm presence, the camera is **never touched**.
+   - Only when motionless right before sleep does it open the camera for **~400–600 ms** (just long enough for auto-exposure to settle on 1 `640×480` `'420v'` frame), run Vision on the ANE (**5.1 ms** warm / **85–105 ms** cold), immediately call `stopRunning()`, and zero the pixel buffer in RAM.
+
+2. **Measured Battery & Memory Cost**:
+   - **Apple Vision ANE Latency (measured on this M4 Pro, `640×480` `'420v'`)**:
+     - `VNDetectFaceRectanglesRequest` (Rev 3, gives `yaw`, `pitch`, `roll`, `boundingBox`, `confidence`) + `VNDetectFaceLandmarksRequest` (76 pts incl. eyes/pupils): **5.14 ms** warm (`85.9 ms` cold).
+     - Adding `VNGenerateImageFeaturePrintRequest` (Rev 2, 768-dim local owner embedding on face crop): **8.04 ms** warm (`105.2 ms` cold).
+   - **Energy Math**: 30 minutes of completely motionless hands-free reading = ~12–15 single-frame bursts × 0.5 s × ~1.5 W = **~10 Joules = 0.0028 Wh** = **~0.003% of a MacBook Pro battery** (< 0.05% over an entire 8-hour day).
+   - **Memory Isolation**: Because Apple's Vision framework retains ~21–25 MB `phys_footprint` in-process after first use, isolating camera + Vision inside a **short-lived helper subprocess/XPC** keeps the persistent `perceptor` daemon at **~2–4 MB RAM** and **0.0% CPU**!
+   - **Privacy & Transparency**:
+     - Zero network code / zero sockets — provably 100% local.
+     - Zero images ever encoded or written to disk; pixel buffer is zeroed in RAM immediately after inference.
+     - The hardware green camera LED flashes briefly (~0.5s) *only* right when your screen would have dimmed — acting as a physical proof that the camera is never silently streaming.
 
 ---
 
-## 4. Proposed Architecture
+## 3. Verified macOS System & Camera Architecture Details
 
-### Language & Runtime
-- **Pure Swift (compiled native `arm64` binary, zero external dependencies)**
-  - Direct native access to `IOKit`, `CoreGraphics`, `AVFoundation`, `Vision`, `CoreBluetooth`, `Security` (Keychain), and `AppKit` (optional tiny menu bar icon).
-  - Footprint: ~5–15 MB RSS when idle, **0.0% CPU** between checks (driven by a single `DispatchSourceTimer` with generous leeway so macOS coalesces wakeups onto Efficiency cores).
-  - Runs as a user `LaunchAgent` (`~/Library/LaunchAgents/com.perceptor.agent.plist`) — no root daemon needed.
-  - Zero network entitlements / zero socket code — provably offline.
+### Exact Display Dimming & Sleep Timing (Measured Across 13 Cycles on This Mac)
+- **Reading `displaysleep` without spawning `pmset`**: `IOPMCopyActivePMPreferences()` (exported in `IOKit.framework`, works non-root) returns the exact merged AC & Battery dictionaries matching `pmset -g custom`, paired with `IOPSCopyPowerSourcesInfo()` + `IOPSGetProvidingPowerSourceType()` for live AC vs. Battery state.
+- **Exact Dim-to-Sleep Timeline**:
+  - At `t = displaysleep × 60` (`180.0s`), `powerd` expires `UserIsActive` and `WindowServer` broadcasts `Will Dim` (`T: 10.00s`).
+  - Exactly `10.0–10.7s` later (`190s`), `WindowServer` turns the display off (`Will Sleep`).
+- **Lead-Time Trigger**: Wake and check at **`t = displaysleep × 60 - 15s`** (clamped to `min(15s, timeout * 0.25)` for 1-minute timers) — catching the user **before the screen ever visibly dims**.
+- **Clean Keep-Awake Mechanism**: Call `IOPMAssertionDeclareUserActivity` when presence/attention is confirmed. This cleanly resets macOS's native `UserIsActive` countdown without holding a persistent assertion that could leak if the daemon stops.
+- **Smart Dormancy**: Check `IOPMCopyAssertionsStatus` (`PreventUserIdleDisplaySleep > 0`) and `CGSessionCopyCurrentDictionary` (`CGSSessionScreenIsLocked`, `kCGSSessionOnConsoleKey`) so Perceptor never runs during video playback, calls, caffeinate, or lock screen.
 
-### Tiered Decision Pipeline
+### Deterministic Camera Routing (Clamshell + Laptop + Continuity Camera Safe)
+Empirical probing caught a major macOS 26 gotcha: `AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera])` returns **0 devices** — `Shreyash's iPhone Camera` actually registers under `.external` with `transportType == 'othr'`, and `iPhone Desk View` even reports `isContinuityCamera == false`!
+
+**Deterministic Selection Rule:**
+1. Query `[.builtInWideAngleCamera, .external]` (excludes `.deskViewCamera`).
+2. **Hard filter**: `isConnected && !isSuspended && !isContinuityCamera` AND physical `transportType` whitelist (`'bltn'` for built-in; `'usb '`, `'thun'`, `'pci '`, `'hdmi'`, `'dprt'` for wired external — **strictly reject `'othr'`** so Continuity Camera and virtual cameras like OBS are never touched). Also skip if `isInUseByAnotherApplication == true`.
+3. **Mode routing**:
+   - **Lid open** (`AppleClamshellState == false` and built-in display online): prefer built-in FaceTime camera (`'bltn'`), fallback to wired external.
+   - **Clamshell** (`AppleClamshellState == true` or built-in camera `isSuspended == true`): pick wired external USB webcam (e.g., `Logitech Webcam C925e`).
+   - **No eligible physical camera**: return `nil` (never call `AVCaptureDevice.default(for: .video)`).
+4. Capture natively at **`640×480` `'420v'`** (supported natively by both MacBook Pro Camera and Logitech C925e — zero pixel conversion).
+
+---
+
+## 4. End-to-End Decision Pipeline
 
 ```
-[Sleep on DispatchSourceTimer until HIDIdleTime >= displaysleep - 25s]
-                           │
-                           ▼
-         ┌─────────────────────────────────┐
-         │  Stage 0: System Pre-Checks     │  (0 ms, 0 mW)
-         │  • Screen locked / asleep? → ∅  │
-         │  • Another app holds Display    │
-         │    Sleep assertion? → ∅         │
-         │  • Camera already in use? → ∅   │
-         └────────────────┬────────────────┘
-                          ▼
-         ┌─────────────────────────────────┐
-         │  Stage 1: Zero-Camera Sensors   │  (≤ 1.5s burst, no LED)
-         │  • Clamshell / Lid Angle state  │
-         │  • Trackpad raw touch (if open) │──▶ Present? → Extend Awake
-         │  • SPU IMU micro-motion (open)  │               (Skip Camera!)
-         │  • Optional BLE walk-away gate  │──▶ Walked away? → Let Sleep
-         └────────────────┬────────────────┘
-                          │ (Inconclusive: motionless on desk / clamshell)
-                          ▼
-         ┌─────────────────────────────────┐
-         │  Stage 2: Single-Frame Vision   │  (~450 ms, ANE, RAM-only)
-         │  • Pick active camera:          │
-         │    - Open: built-in FaceTime    │
-         │    - Clamshell: USB webcam      │
-         │    - Never Continuity Camera    │
-         │  • Drop dark AE warm-up frames, │
-         │    grab 1 exposed frame, STOP   │
-         │  • Vision VNDetectFaceRectangles│
-         │    + yaw/pitch/roll & min size  │
-         │  • Optional owner face matching │
-         │    (local embedding in Keychain)│
-         │  • Zero pixel buffer in RAM     │
-         └────────────────┬────────────────┘
-                          │
-              ┌───────────┴───────────┐
-              ▼                       ▼
-       Attending = YES          Attending = NO
-    IOPMAssertionDeclare     Do nothing → macOS
-        UserActivity          dims & locks on
-    (re-check in ~60s)           schedule
+[Daemon sleeps on single DispatchSourceTimer until HIDIdleTime >= displaysleep - 15s]
+   (~2–4 MB RAM, 0.0% CPU, zero wakeups while typing/mousing)
+                                │
+                                ▼
+          ┌──────────────────────────────────────────┐
+          │ Stage 0: Zero-Cost Pre-Checks (<0.2 ms)  │
+          │ • Screen locked / off-console? → Sleep   │
+          │ • Display already asleep? → Sleep        │
+          │ • PreventUserIdleDisplaySleep > 0? → Skip│
+          └────────────────────┬─────────────────────┘
+                               ▼
+          ┌──────────────────────────────────────────┐
+          │ Stage 1: Non-Camera Sensors (Laptop Mode)│
+          │ (Skipped immediately in Clamshell mode)  │
+          │ • Multitouch: resting palm/finger?       │──▶ YES: Extend Awake
+          │ • SPU Accel (1.5s burst, then            │         (NO camera!)
+          │   ReportInterval=0!): RMS > desk floor?  │
+          └────────────────────┬─────────────────────┘
+                               │ (Inconclusive: motionless on desk or Clamshell)
+                               ▼
+          ┌──────────────────────────────────────────┐
+          │ Stage 2: Short-Lived Vision Helper       │
+          │ (~400–600 ms camera + ~5–105 ms ANE)     │
+          │ • Deterministic physical camera select   │
+          │ • Skip if camera already in use          │
+          │ • Wait for AE convergence, grab 1 frame  │
+          │   (640×480 420v), immediately STOP cam   │
+          │ • Vision FaceRectangles (Rev 3):         │
+          │   - Face size ≥ proximity threshold      │
+          │   - |yaw| ≤ 30°, |pitch| ≤ 25° (looking) │
+          │ • Optional: Owner FeaturePrint match     │
+          │ • Zero pixel buffer in RAM & exit helper │
+          └────────────────────┬─────────────────────┘
+                               │
+                 ┌─────────────┴─────────────┐
+                 ▼                           ▼
+          Attending = YES             Attending = NO
+      IOPMAssertionDeclare         Do nothing → macOS
+         UserActivity              dims at T+15s and
+      (re-check in ~60–90s)        locks at T+25s
 ```
-
-### Privacy & Security Guarantees
-1. **Zero Network Code**: No `URLSession`, no sockets, no telemetry.
-2. **RAM-Only Frame Handling**: Captured `CVPixelBuffer` is analyzed in-process by Apple's on-device `Vision` framework and immediately released/zeroed — never encoded to JPEG/PNG, never written to disk.
-3. **Optional Owner Recognition ("Detect *Me*")**: Local-only enrollment computes a face embedding vector stored in macOS Keychain (never storing a photo). Configurable: off (any attentive face facing the screen) or on (only enrolled owner).
-4. **Hardware Transparency**: Because macOS hardwires the camera LED, the brief sub-second flash only occurs right before display sleep when motionless — serving as a physical guarantee the camera is never running secretly.
-5. **Camera-Off Mode**: Users who strictly want zero camera usage can run `--mode sensors-only` (IMU + trackpad + lid + optional BLE), understanding its physical limitation on a motionless desk setup.
 
 ---
 
 ## 5. Phased Implementation Plan
 
-### Phase 1 — Core Daemon, Scheduler & Power Management
-- SwiftPM package (`perceptor` CLI/daemon) targeting macOS 14+ / arm64 (Apple Silicon).
-- Dynamic `displaysleep` reader (AC vs. Battery from `com.apple.PowerManagement.plist` + `IOPSCopyPowerSourcesInfo`).
-- `HIDIdleTime` monitor + `CGSessionCopyCurrentDictionary` lock detection + existing `IOPMAssertion` check.
-- `DispatchSourceTimer` adaptive sleep loop (sleeps until `max(5s, displaysleep - leadTime - hidIdle)`).
-- `IOPMAssertionDeclareUserActivity` keep-awake trigger + reading-mode re-check cadence (e.g., 60s when held awake so walk-away still locks quickly).
+### Architecture & Packaging
+- **Pure Swift (`arm64` native binary, SwiftPM, zero third-party dependencies)** targeting macOS 14+ on Apple Silicon (M2–M4+).
+- **Two-binary architecture for minimal RSS**:
+  1. `perceptord` (~2–4 MB idle RAM, 0.0% CPU): scheduler, power/idle monitor, clamshell/lid/multitouch/SPU Tier-1 sensor engine, and `IOPMAssertionDeclareUserActivity` controller.
+  2. `perceptor-vision` (ephemeral helper invoked only on Stage 2 misses, exits immediately): AVFoundation single-frame capture + Apple Vision ANE pose/gaze + optional Keychain owner FeaturePrint matching.
+- **`perceptor` CLI & optional Menu Bar utility**:
+  - `perceptor doctor` — live hardware diagnostic showing detected displays, clamshell state, SPU sensors, eligible cameras, and current `displaysleep` timer.
+  - `perceptor run` / `perceptor install` / `perceptor uninstall` — manages user `LaunchAgent` (`~/Library/LaunchAgents/com.perceptor.agent.plist`), no root required.
+  - `perceptor enroll` (optional) — captures 3–5 local face crops in RAM, stores only the 768-dim Vision FeaturePrint vectors in macOS Keychain (never saves photos) for "detect *me* only" mode.
+  - Configurable modes: `--mode smart` (default: Tier-1 sensors → Vision fallback), `--mode sensors-only` (zero camera, laptop-only), `--owner-only` (require enrolled owner match).
 
-### Phase 2 — Tier-1 Non-Camera Sensors (M2–M4 SPU + Context)
-- `SPUSensorMonitor`: Non-root `AppleSPUHIDDriver` burst sampler (opens for 1.5s only during a check, then closes so SPU does not stream continuously!). Computes RMS acceleration/gyro variance above calibrated desk-noise baseline.
-- `LidAngleMonitor`: Reads lid angle + `AppleClamshellState` + `CGGetOnlineDisplayList` to distinguish laptop mode vs. clamshell mode.
-- `ALSMonitor`: Reads `CurrentLux` as supplementary context (e.g., very dark room detection to adjust camera exposure wait frames).
-- Optional `BLEProximityGate` (`CoreBluetooth`): tracks paired device walk-away RSSI if user opts in.
-
-### Phase 3 — Tier-2 Single-Frame On-Demand Vision Engine
-- `CameraSelector`: Built-in camera when lid open; external USB webcam when in clamshell mode; strictly excludes Continuity Camera (`AVCaptureDevice.DeviceType.continuityCamera` / iPhone).
-- `SingleFrameCapture`: Low-res (`640×480`) burst capture that inspects frame luminance/AE convergence, grabs the first properly exposed frame (typically frame 5–8, ~350–500 ms), and immediately calls `stopRunning()`.
-- `AttentionAnalyzer`: Apple `Vision` (`VNDetectFaceRectanglesRequest` + optional landmarks) checking:
-  - Face present & bounding box ≥ proximity threshold (ignores people walking behind you).
-  - Head pose within attention cone (`|yaw| ≤ 30°`, `|pitch| ≤ 25°`).
-- Optional **Owner Verification (`perceptor enroll`)**: Local face feature print / lightweight CoreML embedding stored in macOS Keychain to verify it is *you*.
-
-### Phase 4 — UX, Packaging & Verification
-- Tiny native macOS menu bar indicator (optional / headless-capable): shows idle/active/paused state, pause toggle, last check reason (e.g. `IMU`, `Vision`, `Idle`), and live sensor diagnostics (`perceptor doctor`).
-- `launchd` `LaunchAgent` installer (`perceptor install` / `uninstall` / `status`).
-- Automated power & CPU benchmark script using `powermetrics` / `top` to verify ~0.0% idle CPU and negligible energy impact across both laptop mode and clamshell mode.
+### Build Milestones
+1. **Phase 1 — Core Daemon & Power Scheduler (`perceptord`)**:
+   - `PowerMonitor`: `IOPMCopyActivePMPreferences`, AC/Battery source, `IOPMCopyAssertionsStatus`, `CGSessionCopyCurrentDictionary`, `IOHIDSystem` `HIDIdleTime`, `IOPMAssertionDeclareUserActivity`.
+   - Adaptive `DispatchSourceTimer` loop with display wake/sleep notifications (`NSWorkspace`) so it never polls needlessly.
+2. **Phase 2 — Tier-1 Non-Camera Sensors (`M2–M4` SPU + Multitouch)**:
+   - `ClamshellLidMonitor`: `AppleClamshellState` + wrap-normalized MagAlpha lid angle.
+   - `MultitouchMonitor`: `dlopen` wrapper for `MultitouchSupport.framework` resting-touch check.
+   - `SPUAccelBurstSampler`: 1.5s burst at 100 Hz with ironclad **`ReportInterval=0`** teardown (normal exit + `SIGINT`/`SIGTERM` + startup reset).
+3. **Phase 3 — Ephemeral Vision Helper (`perceptor-vision`)**:
+   - Deterministic physical camera selector (clamshell vs. open, zero Continuity Camera).
+   - Auto-exposure convergence detector (drops dark initial frames, captures first properly exposed `640×480` `'420v'` frame, immediately stops camera).
+   - Vision Rev 3 face detection + head pose cone (`yaw`/`pitch`/`roll` + proximity bounding-box gate) + optional Keychain FeaturePrint owner matcher + explicit buffer zeroing.
+4. **Phase 4 — Verification, CLI, LaunchAgent & Power Profiling**:
+   - `perceptor doctor`, `perceptor enroll`, `perceptor install`/`uninstall`, optional lightweight menu bar status app.
+   - Empirical verification of idle RSS (< 5 MB), idle CPU (~0.0%), SPU clean reset (`0.0 Hz` after burst), and live clamshell + laptop reading tests.
