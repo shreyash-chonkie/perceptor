@@ -32,6 +32,12 @@ enum AttentionAnalyzer {
         let featureVector: [Float]?
     }
 
+    private struct GateEvaluation {
+        let passed: Bool
+        let failedOnlyEAR: Bool
+        let reasons: [String]
+    }
+
     /// Computes a tight padded face ROI clamped to normalized image coordinates [0, 1].
     /// Used identically for both enrollment and owner verification so L2 distances align 1:1.
     static func paddedFaceROI(for boundingBox: CGRect, padFraction: CGFloat = 0.05) -> CGRect {
@@ -111,6 +117,20 @@ enum AttentionAnalyzer {
             }
             return lhs.confidence < rhs.confidence
         }
+    }
+
+    private static func runFeaturePrintOnly(
+        on pixelBuffer: CVPixelBuffer,
+        faceBoundingBox: CGRect
+    ) throws -> (vector: [Float]?, visionMs: Double) {
+        let startMs = MonotonicClock.nowMs()
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        let fpReq = VNGenerateImageFeaturePrintRequest()
+        fpReq.revision = VNGenerateImageFeaturePrintRequestRevision2
+        fpReq.regionOfInterest = paddedFaceROI(for: faceBoundingBox)
+        try handler.perform([fpReq])
+        let vector = fpReq.results?.first.map { extractFeatureVector(from: $0) }
+        return (vector, MonotonicClock.nowMs() - startMs)
     }
 
     private static func runVisionRequests(
@@ -216,61 +236,175 @@ enum AttentionAnalyzer {
     private static func evaluateAttentionGates(
         raw: RawFaceAnalysis,
         config: PerceptorConfig
-    ) -> (passed: Bool, reasons: [String]) {
+    ) -> GateEvaluation {
         guard raw.facesDetected >= 1, raw.primaryFace != nil else {
-            return (false, ["no_face_detected"])
+            return GateEvaluation(passed: false, failedOnlyEAR: false, reasons: ["no_face_detected"])
         }
 
-        var failures: [String] = []
+        var otherFailures: [String] = []
+        var earFailure: String?
 
         if let conf = raw.confidence {
             if conf < config.minFaceConfidence {
-                failures.append(String(format: "confidence %.2f < %.2f", conf, config.minFaceConfidence))
+                otherFailures.append(String(format: "confidence %.2f < %.2f", conf, config.minFaceConfidence))
             }
         } else {
-            failures.append("missing_confidence")
+            otherFailures.append("missing_confidence")
         }
 
         if let height = raw.faceHeight {
             if height < config.minFaceHeight {
-                failures.append(String(format: "faceHeight %.2f < %.2f", height, config.minFaceHeight))
+                otherFailures.append(String(format: "faceHeight %.2f < %.2f", height, config.minFaceHeight))
             }
         } else {
-            failures.append("missing_face_height")
+            otherFailures.append("missing_face_height")
         }
 
         if let yaw = raw.yawDeg, !yaw.isNaN {
             if abs(yaw) > config.maxYawDegrees {
-                failures.append(String(format: "|yaw| %.1f > %.1f", abs(yaw), config.maxYawDegrees))
+                otherFailures.append(String(format: "|yaw| %.1f > %.1f", abs(yaw), config.maxYawDegrees))
             }
         } else {
-            failures.append("missing_yaw")
+            otherFailures.append("missing_yaw")
         }
 
         if let pitch = raw.pitchDeg, !pitch.isNaN {
             if abs(pitch) > config.maxPitchDegrees {
-                failures.append(String(format: "|pitch| %.1f > %.1f", abs(pitch), config.maxPitchDegrees))
+                otherFailures.append(String(format: "|pitch| %.1f > %.1f", abs(pitch), config.maxPitchDegrees))
             }
         } else {
-            failures.append("missing_pitch")
+            otherFailures.append("missing_pitch")
         }
 
         if let ear = raw.avgEAR, ear < config.minEAR {
-            failures.append(String(format: "avgEAR %.2f < %.2f", ear, config.minEAR))
+            earFailure = String(format: "avgEAR %.2f < %.2f", ear, config.minEAR)
         }
 
         if let pupilY = raw.avgPupilY, pupilY < config.minPupilY {
-            failures.append(String(format: "avgPupilY %.2f < %.2f", pupilY, config.minPupilY))
+            otherFailures.append(String(format: "avgPupilY %.2f < %.2f", pupilY, config.minPupilY))
         }
 
         if let nmRatio = raw.noseMouthRatio, nmRatio > config.maxNoseMouthRatio {
-            failures.append(String(format: "noseMouthRatio %.2f > %.2f", nmRatio, config.maxNoseMouthRatio))
+            otherFailures.append(String(format: "noseMouthRatio %.2f > %.2f", nmRatio, config.maxNoseMouthRatio))
         }
 
-        return (failures.isEmpty, failures)
+        let allFailures = otherFailures + (earFailure.map { [$0] } ?? [])
+        let failedOnlyEAR = (earFailure != nil) && otherFailures.isEmpty
+        return GateEvaluation(
+            passed: allFailures.isEmpty,
+            failedOnlyEAR: failedOnlyEAR,
+            reasons: allFailures
+        )
     }
 
-    /// Runs full Vision attention analysis (+ optional Keychain owner FeaturePrint verification).
+    private static func buildCheckResponse(
+        raw: RawFaceAnalysis,
+        gate: GateEvaluation,
+        featureVector: [Float]?,
+        totalVisionMs: Double,
+        cameraOnMs: Double,
+        meanY: Double,
+        cameraName: String,
+        config: PerceptorConfig,
+        ownerProfile: OwnerProfile?,
+        extraReasons: [String] = []
+    ) -> VisionCheckResponse {
+        var attending = gate.passed
+        var reasons = gate.reasons
+        var ownerDistance: Float?
+
+        if config.ownerOnly, let profile = ownerProfile {
+            if let vector = featureVector, !vector.isEmpty {
+                if let dist = profile.minL2Distance(to: vector) {
+                    ownerDistance = dist
+                    if dist > config.ownerL2Threshold {
+                        attending = false
+                        reasons.append(String(format: "ownerL2 %.3f > %.2f", dist, config.ownerL2Threshold))
+                    }
+                } else {
+                    attending = false
+                    reasons.append("owner_distance_unavailable")
+                }
+            } else if attending {
+                attending = false
+                reasons.append("feature_print_unavailable")
+            }
+        }
+
+        if attending && reasons.isEmpty {
+            reasons = ["attending"]
+        }
+        if !extraReasons.isEmpty {
+            reasons.append(contentsOf: extraReasons)
+        }
+
+        let metrics = VisionMetrics(
+            cameraName: cameraName,
+            cameraOnMs: cameraOnMs,
+            visionMs: totalVisionMs,
+            meanY: meanY,
+            facesDetected: raw.facesDetected,
+            confidence: raw.confidence,
+            faceHeight: raw.faceHeight,
+            yawDeg: raw.yawDeg,
+            pitchDeg: raw.pitchDeg,
+            rollDeg: raw.rollDeg,
+            avgEAR: raw.avgEAR,
+            avgPupilY: raw.avgPupilY,
+            noseMouthRatio: raw.noseMouthRatio,
+            ownerL2Distance: ownerDistance,
+            reasons: reasons
+        )
+
+        return VisionCheckResponse(
+            attending: attending,
+            signal: .vision,
+            error: nil,
+            metrics: metrics
+        )
+    }
+
+    private static func resolveOwnerProfile(
+        config: PerceptorConfig,
+        override: OwnerProfile?,
+        cameraName: String,
+        cameraOnMs: Double,
+        meanY: Double
+    ) -> (profile: OwnerProfile?, missingResponse: VisionCheckResponse?) {
+        guard config.ownerOnly else { return (nil, nil) }
+        let resolved = override ?? KeychainStore.loadOwnerProfile()
+        if resolved == nil || (resolved?.templates.isEmpty ?? true) {
+            let metrics = VisionMetrics(
+                cameraName: cameraName,
+                cameraOnMs: cameraOnMs,
+                visionMs: 0.0,
+                meanY: meanY,
+                facesDetected: 0,
+                confidence: nil,
+                faceHeight: nil,
+                yawDeg: nil,
+                pitchDeg: nil,
+                rollDeg: nil,
+                avgEAR: nil,
+                avgPupilY: nil,
+                noseMouthRatio: nil,
+                ownerL2Distance: nil,
+                reasons: ["owner_not_enrolled"]
+            )
+            return (
+                nil,
+                VisionCheckResponse(
+                    attending: false,
+                    signal: .ownerNotEnrolled,
+                    error: "Owner-only mode is enabled, but no owner profile is enrolled.",
+                    metrics: metrics
+                )
+            )
+        }
+        return (resolved, nil)
+    }
+
+    /// Runs full Vision attention analysis on a single already-captured frame (+ optional Keychain owner check).
     /// Always zeroes the CVPixelBuffer in RAM before returning.
     static func analyzeCheck(
         frame: CapturedFrame,
@@ -280,37 +414,14 @@ enum AttentionAnalyzer {
     ) -> VisionCheckResponse {
         defer { PixelBufferMemory.zeroPixelBuffer(frame.pixelBuffer) }
 
-        let resolvedProfile: OwnerProfile?
-        if config.ownerOnly {
-            resolvedProfile = ownerProfile ?? KeychainStore.loadOwnerProfile()
-            if resolvedProfile == nil || (resolvedProfile?.templates.isEmpty ?? true) {
-                let metrics = VisionMetrics(
-                    cameraName: cameraName,
-                    cameraOnMs: frame.cameraOnMs,
-                    visionMs: 0.0,
-                    meanY: frame.meanY,
-                    facesDetected: 0,
-                    confidence: nil,
-                    faceHeight: nil,
-                    yawDeg: nil,
-                    pitchDeg: nil,
-                    rollDeg: nil,
-                    avgEAR: nil,
-                    avgPupilY: nil,
-                    noseMouthRatio: nil,
-                    ownerL2Distance: nil,
-                    reasons: ["owner_not_enrolled"]
-                )
-                return VisionCheckResponse(
-                    attending: false,
-                    signal: .ownerNotEnrolled,
-                    error: "Owner-only mode is enabled, but no owner profile is enrolled.",
-                    metrics: metrics
-                )
-            }
-        } else {
-            resolvedProfile = nil
-        }
+        let (resolvedProfile, missing) = resolveOwnerProfile(
+            config: config,
+            override: ownerProfile,
+            cameraName: cameraName,
+            cameraOnMs: frame.cameraOnMs,
+            meanY: frame.meanY
+        )
+        if let missing { return missing }
 
         do {
             let raw = try runVisionRequests(
@@ -318,57 +429,184 @@ enum AttentionAnalyzer {
                 minConfidence: config.minFaceConfidence,
                 extractFeaturePrint: config.ownerOnly
             )
-
-            var (attending, reasons) = evaluateAttentionGates(raw: raw, config: config)
-            var ownerDistance: Float?
-
-            if config.ownerOnly, let profile = resolvedProfile {
-                if let vector = raw.featureVector, !vector.isEmpty {
-                    if let dist = profile.minL2Distance(to: vector) {
-                        ownerDistance = dist
-                        if dist > config.ownerL2Threshold {
-                            attending = false
-                            reasons.append(String(format: "ownerL2 %.3f > %.2f", dist, config.ownerL2Threshold))
-                        }
-                    } else {
-                        attending = false
-                        reasons.append("owner_distance_unavailable")
-                    }
-                } else if raw.facesDetected >= 1 {
-                    attending = false
-                    reasons.append("feature_print_unavailable")
-                }
-            }
-
-            if attending && reasons.isEmpty {
-                reasons = ["attending"]
-            }
-
-            let metrics = VisionMetrics(
-                cameraName: cameraName,
+            let gate = evaluateAttentionGates(raw: raw, config: config)
+            return buildCheckResponse(
+                raw: raw,
+                gate: gate,
+                featureVector: raw.featureVector,
+                totalVisionMs: raw.visionMs,
                 cameraOnMs: frame.cameraOnMs,
-                visionMs: raw.visionMs,
                 meanY: frame.meanY,
-                facesDetected: raw.facesDetected,
-                confidence: raw.confidence,
-                faceHeight: raw.faceHeight,
-                yawDeg: raw.yawDeg,
-                pitchDeg: raw.pitchDeg,
-                rollDeg: raw.rollDeg,
-                avgEAR: raw.avgEAR,
-                avgPupilY: raw.avgPupilY,
-                noseMouthRatio: raw.noseMouthRatio,
-                ownerL2Distance: ownerDistance,
-                reasons: reasons
-            )
-
-            return VisionCheckResponse(
-                attending: attending,
-                signal: .vision,
-                error: nil,
-                metrics: metrics
+                cameraName: cameraName,
+                config: config,
+                ownerProfile: resolvedProfile
             )
         } catch {
+            return VisionCheckResponse(
+                attending: false,
+                signal: .error,
+                error: "Vision analysis failed: \(error.localizedDescription)",
+                metrics: nil
+            )
+        }
+    }
+
+    /// Blink-safe attention check over a live capture session:
+    /// - Normal open-eye / away / no-face checks take 1 single frame and stop the camera immediately.
+    /// - If Frame #1 fails attention gates SOLELY because `avgEAR < config.minEAR` (possible ~150 ms blink),
+    ///   zeroes Frame #1 immediately, grabs one follow-up frame ~300 ms later from the same session,
+    ///   stops the camera immediately, and re-evaluates on Frame #2 (confirming blink vs genuinely closed eyes).
+    /// - Always zeroes every CVPixelBuffer in RAM.
+    static func analyzeBlinkSafeCheck(
+        session: LiveCaptureSession,
+        cameraName: String,
+        config: PerceptorConfig,
+        ownerProfile: OwnerProfile? = nil,
+        blinkRetryDelayMs: Double = 300.0
+    ) -> VisionCheckResponse {
+        defer { _ = session.stop() }
+
+        do {
+            let firstFrame = try session.startAndGrabInitialFrame()
+            return analyzeBlinkSafeFrames(
+                firstFrame: firstFrame,
+                fetchSecondFrame: {
+                    try session.grabFollowUpFrame(after: firstFrame.capturedAtMs, delayMs: blinkRetryDelayMs)
+                },
+                stopCamera: {
+                    session.stop()
+                },
+                cameraName: cameraName,
+                config: config,
+                ownerProfile: ownerProfile
+            )
+        } catch {
+            return VisionCheckResponse(
+                attending: false,
+                signal: .error,
+                error: error.localizedDescription,
+                metrics: nil
+            )
+        }
+    }
+
+    /// Core blink-safe two-stage evaluator (separated from AVCaptureSession for deterministic testing).
+    /// Owns and zeroes `firstFrame.pixelBuffer` and any fetched second frame buffer before returning.
+    static func analyzeBlinkSafeFrames(
+        firstFrame: CapturedFrame,
+        fetchSecondFrame: () throws -> CapturedFrame,
+        stopCamera: () -> Double,
+        cameraName: String,
+        config: PerceptorConfig,
+        ownerProfile: OwnerProfile? = nil
+    ) -> VisionCheckResponse {
+        var firstFrameZeroed = false
+        func zeroFirstIfNeeded() {
+            if !firstFrameZeroed {
+                PixelBufferMemory.zeroPixelBuffer(firstFrame.pixelBuffer)
+                firstFrameZeroed = true
+            }
+        }
+        defer {
+            zeroFirstIfNeeded()
+            _ = stopCamera()
+        }
+
+        let (resolvedProfile, missing) = resolveOwnerProfile(
+            config: config,
+            override: ownerProfile,
+            cameraName: cameraName,
+            cameraOnMs: firstFrame.cameraOnMs,
+            meanY: firstFrame.meanY
+        )
+        if let missing {
+            _ = stopCamera()
+            return missing
+        }
+
+        do {
+            // Stage 1: run face rectangles + landmarks on Frame #1 without FeaturePrint yet
+            // so we can stop the camera immediately on normal open-eye / away / no-face frames.
+            let raw1 = try runVisionRequests(
+                on: firstFrame.pixelBuffer,
+                minConfidence: config.minFaceConfidence,
+                extractFeaturePrint: false
+            )
+            let gate1 = evaluateAttentionGates(raw: raw1, config: config)
+
+            // Blink-safe retry: ONLY when Frame #1 passed every other gate and failed solely on avgEAR.
+            if gate1.failedOnlyEAR {
+                // Zero Frame #1 immediately before waiting ~300 ms for the follow-up frame.
+                zeroFirstIfNeeded()
+
+                if let secondFrame = try? fetchSecondFrame() {
+                    defer { PixelBufferMemory.zeroPixelBuffer(secondFrame.pixelBuffer) }
+                    let cameraOnMs = stopCamera()
+
+                    let raw2 = try runVisionRequests(
+                        on: secondFrame.pixelBuffer,
+                        minConfidence: config.minFaceConfidence,
+                        extractFeaturePrint: config.ownerOnly
+                    )
+                    let gate2 = evaluateAttentionGates(raw: raw2, config: config)
+                    let extraTag = gate2.passed ? ["blink_recovered"] : ["blink_retry_failed"]
+
+                    return buildCheckResponse(
+                        raw: raw2,
+                        gate: gate2,
+                        featureVector: raw2.featureVector,
+                        totalVisionMs: raw1.visionMs + raw2.visionMs,
+                        cameraOnMs: cameraOnMs,
+                        meanY: secondFrame.meanY,
+                        cameraName: cameraName,
+                        config: config,
+                        ownerProfile: resolvedProfile,
+                        extraReasons: extraTag
+                    )
+                }
+
+                // Follow-up frame failed/timed out; fall back safely to Frame #1 NOT_ATTENDING result.
+                let cameraOnMs = stopCamera()
+                return buildCheckResponse(
+                    raw: raw1,
+                    gate: gate1,
+                    featureVector: nil,
+                    totalVisionMs: raw1.visionMs,
+                    cameraOnMs: cameraOnMs,
+                    meanY: firstFrame.meanY,
+                    cameraName: cameraName,
+                    config: config,
+                    ownerProfile: resolvedProfile
+                )
+            }
+
+            // Normal 1-frame path: stop camera immediately BEFORE optional owner FeaturePrint.
+            let cameraOnMs = stopCamera()
+
+            var featureVector: [Float]?
+            var totalVisionMs = raw1.visionMs
+            if gate1.passed, config.ownerOnly, let primary = raw1.primaryFace {
+                let fp = try runFeaturePrintOnly(
+                    on: firstFrame.pixelBuffer,
+                    faceBoundingBox: primary.boundingBox
+                )
+                featureVector = fp.vector
+                totalVisionMs += fp.visionMs
+            }
+
+            return buildCheckResponse(
+                raw: raw1,
+                gate: gate1,
+                featureVector: featureVector,
+                totalVisionMs: totalVisionMs,
+                cameraOnMs: cameraOnMs,
+                meanY: firstFrame.meanY,
+                cameraName: cameraName,
+                config: config,
+                ownerProfile: resolvedProfile
+            )
+        } catch {
+            _ = stopCamera()
             return VisionCheckResponse(
                 attending: false,
                 signal: .error,
@@ -392,9 +630,9 @@ enum AttentionAnalyzer {
                 minConfidence: config.minFaceConfidence,
                 extractFeaturePrint: true
             )
-            let (passed, reasons) = evaluateAttentionGates(raw: raw, config: config)
-            guard passed, let vector = raw.featureVector, !vector.isEmpty else {
-                var allReasons = reasons
+            let gate = evaluateAttentionGates(raw: raw, config: config)
+            guard gate.passed, let vector = raw.featureVector, !vector.isEmpty else {
+                var allReasons = gate.reasons
                 if raw.featureVector == nil || (raw.featureVector?.isEmpty ?? true) {
                     allReasons.append("feature_print_unavailable")
                 }

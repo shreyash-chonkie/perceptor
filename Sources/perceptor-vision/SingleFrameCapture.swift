@@ -26,6 +26,19 @@ struct CapturedFrame {
     let pixelBuffer: CVPixelBuffer
     let meanY: Double
     let cameraOnMs: Double
+    let capturedAtMs: Double
+
+    init(
+        pixelBuffer: CVPixelBuffer,
+        meanY: Double,
+        cameraOnMs: Double,
+        capturedAtMs: Double = MonotonicClock.nowMs()
+    ) {
+        self.pixelBuffer = pixelBuffer
+        self.meanY = meanY
+        self.cameraOnMs = cameraOnMs
+        self.capturedAtMs = capturedAtMs
+    }
 }
 
 enum PixelBufferMemory {
@@ -159,10 +172,121 @@ enum MonotonicClock {
     }
 }
 
+/// Manages a single AVCaptureSession for on-demand 640x480 420v grabs (initial Frame #1 fast-accept
+/// plus an optional ~300 ms follow-up frame for blink-safe closed-eye verification without a second cold start).
+final class LiveCaptureSession {
+    private let session: AVCaptureSession
+    private let queue: DispatchQueue
+    private let delegate: DemandFrameDelegate
+    private var startMs: Double = 0.0
+    private var running: Bool = false
+    private var stoppedCameraOnMs: Double = 0.0
+
+    init(device: AVCaptureDevice) throws {
+        let queue = DispatchQueue(label: "com.shreyash.perceptor.vision.capture", qos: .userInitiated)
+        let delegate = DemandFrameDelegate(
+            fastAcceptMeanY: SingleFrameCapture.fastAcceptMeanY,
+            maxWarmupFrames: SingleFrameCapture.maxWarmupFrames,
+            warmupTimeoutMs: SingleFrameCapture.warmupTimeoutMs
+        )
+        let session = try SingleFrameCapture.makeSession(device: device, delegate: delegate, queue: queue)
+        self.session = session
+        self.queue = queue
+        self.delegate = delegate
+    }
+
+    deinit {
+        _ = stop()
+    }
+
+    /// Starts the camera and grabs Frame #1 (fast-accept when meanY >= 20.0, else dim-room AE warm-up).
+    /// Leaves the session open only until caller invokes `stop()` (or grabs a blink follow-up frame).
+    func startAndGrabInitialFrame(hardTimeoutSeconds: Double = 4.0) throws -> CapturedFrame {
+        let sem = DispatchSemaphore(value: 0)
+        let t0 = MonotonicClock.nowMs()
+        self.startMs = t0
+        self.running = true
+
+        queue.sync {
+            delegate.armInitialWarmup(startMs: t0, semaphore: sem)
+        }
+        session.startRunning()
+
+        let waitResult = sem.wait(timeout: .now() + hardTimeoutSeconds)
+        let grabbed = queue.sync { delegate.takeResultAndSetIdle() }
+
+        guard waitResult == .success, let buffer = grabbed.buffer else {
+            if let leftover = grabbed.buffer {
+                PixelBufferMemory.zeroPixelBuffer(leftover)
+            }
+            _ = stop()
+            throw CaptureError.captureTimedOut
+        }
+
+        return CapturedFrame(
+            pixelBuffer: buffer,
+            meanY: grabbed.meanY,
+            cameraOnMs: grabbed.capturedAtMs - t0,
+            capturedAtMs: grabbed.capturedAtMs
+        )
+    }
+
+    /// Grabs one follow-up frame from the already-running session at least `delayMs` after `previousFrameAtMs`.
+    func grabFollowUpFrame(
+        after previousFrameAtMs: Double,
+        delayMs: Double = 300.0,
+        hardTimeoutSeconds: Double = 2.0
+    ) throws -> CapturedFrame {
+        guard running else {
+            throw CaptureError.captureTimedOut
+        }
+
+        let sem = DispatchSemaphore(value: 0)
+        let now = MonotonicClock.nowMs()
+        // Space at least 300 ms from Frame #1 (and at least 150 ms from now if Vision took longer).
+        let notBeforeMs = max(previousFrameAtMs + delayMs, now + 150.0)
+
+        queue.sync {
+            delegate.armFollowUp(notBeforeMs: notBeforeMs, semaphore: sem)
+        }
+
+        let waitResult = sem.wait(timeout: .now() + hardTimeoutSeconds)
+        let grabbed = queue.sync { delegate.takeResultAndSetIdle() }
+
+        guard waitResult == .success, let buffer = grabbed.buffer else {
+            if let leftover = grabbed.buffer {
+                PixelBufferMemory.zeroPixelBuffer(leftover)
+            }
+            throw CaptureError.captureTimedOut
+        }
+
+        return CapturedFrame(
+            pixelBuffer: buffer,
+            meanY: grabbed.meanY,
+            cameraOnMs: grabbed.capturedAtMs - startMs,
+            capturedAtMs: grabbed.capturedAtMs
+        )
+    }
+
+    /// Immediately stops the capture session and zeroes any uncollected buffer in RAM. Idempotent.
+    @discardableResult
+    func stop() -> Double {
+        if running {
+            session.stopRunning()
+            stoppedCameraOnMs = MonotonicClock.nowMs() - startMs
+            running = false
+            queue.sync {
+                delegate.cleanup()
+            }
+        }
+        return stoppedCameraOnMs
+    }
+}
+
 final class SingleFrameCapture {
-    private static let fastAcceptMeanY: Double = 20.0
-    private static let maxWarmupFrames: Int = 8
-    private static let warmupTimeoutMs: Double = 1500.0
+    static let fastAcceptMeanY: Double = 20.0
+    static let maxWarmupFrames: Int = 8
+    static let warmupTimeoutMs: Double = 1500.0
 
     private static func configureDeviceFormat(_ device: AVCaptureDevice) {
         do {
@@ -199,7 +323,7 @@ final class SingleFrameCapture {
         }
     }
 
-    private static func makeSession(
+    static func makeSession(
         device: AVCaptureDevice,
         delegate: AVCaptureVideoDataOutputSampleBufferDelegate,
         queue: DispatchQueue
@@ -246,35 +370,14 @@ final class SingleFrameCapture {
         device: AVCaptureDevice,
         hardTimeoutSeconds: Double = 4.0
     ) throws -> CapturedFrame {
-        let queue = DispatchQueue(label: "com.shreyash.perceptor.vision.capture", qos: .userInitiated)
-        let delegate = SingleFrameDelegate(
-            fastAcceptMeanY: fastAcceptMeanY,
-            maxWarmupFrames: maxWarmupFrames,
-            warmupTimeoutMs: warmupTimeoutMs
-        )
-        let session = try makeSession(device: device, delegate: delegate, queue: queue)
-
-        let startMs = MonotonicClock.nowMs()
-        delegate.begin(startMs: startMs)
-        session.startRunning()
-
-        let waitResult = delegate.semaphore.wait(timeout: .now() + hardTimeoutSeconds)
-        session.stopRunning()
-        let cameraOnMs = MonotonicClock.nowMs() - startMs
-
-        let result = queue.sync { delegate.finishAndTakeBuffer() }
-
-        guard waitResult == .success, let buffer = result.buffer else {
-            if let leftover = result.buffer {
-                PixelBufferMemory.zeroPixelBuffer(leftover)
-            }
-            throw CaptureError.captureTimedOut
-        }
-
+        let liveSession = try LiveCaptureSession(device: device)
+        let frame = try liveSession.startAndGrabInitialFrame(hardTimeoutSeconds: hardTimeoutSeconds)
+        let cameraOnMs = liveSession.stop()
         return CapturedFrame(
-            pixelBuffer: buffer,
-            meanY: result.meanY,
-            cameraOnMs: cameraOnMs
+            pixelBuffer: frame.pixelBuffer,
+            meanY: frame.meanY,
+            cameraOnMs: cameraOnMs,
+            capturedAtMs: frame.capturedAtMs
         )
     }
 
@@ -310,19 +413,23 @@ final class SingleFrameCapture {
     }
 }
 
-private final class SingleFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+private final class DemandFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private enum Mode {
+        case idle
+        case initialWarmup(startMs: Double, semaphore: DispatchSemaphore)
+        case followUp(notBeforeMs: Double, semaphore: DispatchSemaphore)
+    }
+
     private let fastAcceptMeanY: Double
     private let maxWarmupFrames: Int
     private let warmupTimeoutMs: Double
 
-    let semaphore = DispatchSemaphore(value: 0)
-
-    private var startMs: Double = 0
+    private var mode: Mode = .idle
     private var firstFrameMs: Double?
     private var frameCount: Int = 0
     private var bestBuffer: CVPixelBuffer?
     private var bestMeanY: Double = -1.0
-    private var finished: Bool = false
+    private var capturedAtMs: Double = 0.0
 
     init(fastAcceptMeanY: Double, maxWarmupFrames: Int, warmupTimeoutMs: Double) {
         self.fastAcceptMeanY = fastAcceptMeanY
@@ -330,8 +437,18 @@ private final class SingleFrameDelegate: NSObject, AVCaptureVideoDataOutputSampl
         self.warmupTimeoutMs = warmupTimeoutMs
     }
 
-    func begin(startMs: Double) {
-        self.startMs = startMs
+    func armInitialWarmup(startMs: Double, semaphore: DispatchSemaphore) {
+        clearBufferedFrame()
+        firstFrameMs = nil
+        frameCount = 0
+        capturedAtMs = startMs
+        mode = .initialWarmup(startMs: startMs, semaphore: semaphore)
+    }
+
+    func armFollowUp(notBeforeMs: Double, semaphore: DispatchSemaphore) {
+        clearBufferedFrame()
+        capturedAtMs = notBeforeMs
+        mode = .followUp(notBeforeMs: notBeforeMs, semaphore: semaphore)
     }
 
     func captureOutput(
@@ -339,53 +456,81 @@ private final class SingleFrameDelegate: NSObject, AVCaptureVideoDataOutputSampl
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        if finished { return }
-        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-
-        let now = MonotonicClock.nowMs()
-        if firstFrameMs == nil {
-            firstFrameMs = now
-        }
-        frameCount += 1
-
-        let meanY = PixelBufferMemory.computeYPlaneMeanLuma(pb)
-
-        // Fast-accept Frame #1 (or any warm-up frame) once luminance meets threshold.
-        if meanY >= fastAcceptMeanY {
-            if let old = bestBuffer {
-                PixelBufferMemory.zeroPixelBuffer(old)
-            }
-            bestBuffer = PixelBufferMemory.clonePixelBuffer(pb)
-            bestMeanY = meanY
-            finished = true
-            semaphore.signal()
+        switch mode {
+        case .idle:
             return
-        }
 
-        // Dim-room auto-exposure warm-up: retain brightest frame seen so far, zeroing replaced buffer.
-        if meanY >= bestMeanY {
-            if let cloned = PixelBufferMemory.clonePixelBuffer(pb) {
-                if let old = bestBuffer {
-                    PixelBufferMemory.zeroPixelBuffer(old)
-                }
+        case .initialWarmup(let startMs, let semaphore):
+            guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let now = MonotonicClock.nowMs()
+            if firstFrameMs == nil {
+                firstFrameMs = now
+            }
+            frameCount += 1
+
+            let meanY = PixelBufferMemory.computeYPlaneMeanLuma(pb)
+
+            // Fast-accept Frame #1 (or any warm-up frame) once luminance meets threshold.
+            if meanY >= fastAcceptMeanY {
+                clearBufferedFrame()
+                bestBuffer = PixelBufferMemory.clonePixelBuffer(pb)
+                bestMeanY = meanY
+                capturedAtMs = now
+                mode = .idle
+                semaphore.signal()
+                return
+            }
+
+            // Dim-room auto-exposure warm-up: retain brightest frame seen so far, zeroing replaced buffer.
+            if meanY >= bestMeanY, let cloned = PixelBufferMemory.clonePixelBuffer(pb) {
+                clearBufferedFrame()
                 bestBuffer = cloned
                 bestMeanY = meanY
+                capturedAtMs = now
             }
-        }
 
-        let warmupElapsed = now - (firstFrameMs ?? startMs)
-        if frameCount >= maxWarmupFrames || warmupElapsed >= warmupTimeoutMs {
-            finished = true
+            let warmupElapsed = now - (firstFrameMs ?? startMs)
+            if frameCount >= maxWarmupFrames || warmupElapsed >= warmupTimeoutMs {
+                mode = .idle
+                semaphore.signal()
+            }
+
+        case .followUp(let notBeforeMs, let semaphore):
+            let now = MonotonicClock.nowMs()
+            guard now >= notBeforeMs else { return }
+            guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            guard let cloned = PixelBufferMemory.clonePixelBuffer(pb) else { return }
+
+            clearBufferedFrame()
+            bestBuffer = cloned
+            bestMeanY = PixelBufferMemory.computeYPlaneMeanLuma(pb)
+            capturedAtMs = now
+            mode = .idle
             semaphore.signal()
         }
     }
 
-    func finishAndTakeBuffer() -> (buffer: CVPixelBuffer?, meanY: Double) {
-        finished = true
+    func takeResultAndSetIdle() -> (buffer: CVPixelBuffer?, meanY: Double, capturedAtMs: Double) {
+        mode = .idle
         let buf = bestBuffer
-        let luma = bestMeanY
+        let luma = max(0.0, bestMeanY)
+        let ts = capturedAtMs
         bestBuffer = nil
-        return (buf, max(0.0, luma))
+        bestMeanY = -1.0
+        return (buf, luma, ts)
+    }
+
+    func cleanup() {
+        mode = .idle
+        clearBufferedFrame()
+    }
+
+    private func clearBufferedFrame() {
+        if let old = bestBuffer {
+            PixelBufferMemory.zeroPixelBuffer(old)
+            bestBuffer = nil
+        }
+        bestMeanY = -1.0
     }
 }
 
@@ -494,7 +639,8 @@ private final class SpacedEnrollmentDelegate: NSObject, AVCaptureVideoDataOutput
         let frame = CapturedFrame(
             pixelBuffer: buffer,
             meanY: meanY,
-            cameraOnMs: now - startMs
+            cameraOnMs: now - startMs,
+            capturedAtMs: now
         )
         let shouldContinue = onFrame(frame)
         if !shouldContinue || deliveredCount >= maxDeliveredFrames {

@@ -15,6 +15,7 @@ public enum CheckSignal: String, Codable, Sendable {
     case ownerNotEnrolled
     case cameraInUse
     case paused
+    case neverSleep
     case error
 }
 
@@ -207,6 +208,7 @@ public enum EngineState: String, Codable, Sendable {
     case monitoring
     case holdingAwake
     case paused
+    case dormantNeverSleep
     case noCameraClamshell
     case needsPermission
     case needsEnrollment

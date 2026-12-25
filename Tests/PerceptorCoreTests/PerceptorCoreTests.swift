@@ -13,6 +13,8 @@ final class PerceptorCoreTests: XCTestCase {
     func testLidAngleWrapNormalization() throws { try PerceptorCoreTestSuite.testLidAngleWrapNormalization() }
     func testSchedulerTriggerMath() throws { try PerceptorCoreTestSuite.testSchedulerTriggerMath() }
     func testSchedulerNextCheckDelayAndReadingHold() throws { try PerceptorCoreTestSuite.testSchedulerNextCheckDelayAndReadingHold() }
+    func testSchedulerDormantWhenDisplaySleepIsNever() throws { try PerceptorCoreTestSuite.testSchedulerDormantWhenDisplaySleepIsNever() }
+    func testEngineRefreshStatusSnapshotAndLifecycle() throws { try PerceptorCoreTestSuite.testEngineRefreshStatusSnapshotAndLifecycle() }
     func testCompute3DACRMS() throws { try PerceptorCoreTestSuite.testCompute3DACRMS() }
     func testVisionResponsesJSONRoundTrip() throws { try PerceptorCoreTestSuite.testVisionResponsesJSONRoundTrip() }
 }
@@ -29,6 +31,8 @@ struct PerceptorCoreTestRunner {
             ("testLidAngleWrapNormalization", PerceptorCoreTestSuite.testLidAngleWrapNormalization),
             ("testSchedulerTriggerMath", PerceptorCoreTestSuite.testSchedulerTriggerMath),
             ("testSchedulerNextCheckDelayAndReadingHold", PerceptorCoreTestSuite.testSchedulerNextCheckDelayAndReadingHold),
+            ("testSchedulerDormantWhenDisplaySleepIsNever", PerceptorCoreTestSuite.testSchedulerDormantWhenDisplaySleepIsNever),
+            ("testEngineRefreshStatusSnapshotAndLifecycle", PerceptorCoreTestSuite.testEngineRefreshStatusSnapshotAndLifecycle),
             ("testCompute3DACRMS", PerceptorCoreTestSuite.testCompute3DACRMS),
             ("testVisionResponsesJSONRoundTrip", PerceptorCoreTestSuite.testVisionResponsesJSONRoundTrip),
         ]
@@ -245,7 +249,8 @@ enum PerceptorCoreTestSuite {
             hidIdleAtLastDeclaration: nil,
             now: now
         )
-        try expectApprox(d1, 105.0, accuracy: 1e-6)
+        try expect(d1 != nil, "finite displaySleep should schedule a check")
+        try expectApprox(d1!, 105.0, accuracy: 1e-6)
 
         // At threshold with no prior hold -> immediate (0s)
         let d2 = PerceptorEngine.computeNextCheckDelay(
@@ -256,7 +261,8 @@ enum PerceptorCoreTestSuite {
             hidIdleAtLastDeclaration: nil,
             now: now
         )
-        try expectApprox(d2, 0.0, accuracy: 1e-6)
+        try expect(d2 != nil, "finite displaySleep at threshold should return 0")
+        try expectApprox(d2!, 0.0, accuracy: 1e-6)
 
         // Reading-hold active: declared 50s ago at hidIdle=165, now hidIdle=215 -> wait 115s
         let holdStart = now.addingTimeInterval(-50.0)
@@ -268,7 +274,8 @@ enum PerceptorCoreTestSuite {
             hidIdleAtLastDeclaration: 165,
             now: now
         )
-        try expectApprox(d3, 115.0, accuracy: 1e-6)
+        try expect(d3 != nil, "reading-hold should schedule next re-check")
+        try expectApprox(d3!, 115.0, accuracy: 1e-6)
 
         // User touched mouse (hidIdle dropped to 5s) -> exits reading-hold immediately, wait 160s
         let d4 = PerceptorEngine.computeNextCheckDelay(
@@ -279,7 +286,43 @@ enum PerceptorCoreTestSuite {
             hidIdleAtLastDeclaration: 165,
             now: now
         )
-        try expectApprox(d4, 160.0, accuracy: 1e-6)
+        try expect(d4 != nil, "post-HID reset should schedule check")
+        try expectApprox(d4!, 160.0, accuracy: 1e-6)
+    }
+
+    static func testSchedulerDormantWhenDisplaySleepIsNever() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_200)
+
+        let delayZero = PerceptorEngine.computeNextCheckDelay(
+            displaySleepSeconds: 0,
+            leadTimeSeconds: 15,
+            hidIdleSeconds: 300,
+            lastHoldDeclarationAt: nil,
+            hidIdleAtLastDeclaration: nil,
+            now: now
+        )
+        try expect(delayZero == nil, "displaySleepSeconds == 0 (Never) must return nil (no scheduled check)")
+
+        let delayNeg = PerceptorEngine.computeNextCheckDelay(
+            displaySleepSeconds: -1,
+            leadTimeSeconds: 15,
+            hidIdleSeconds: 300,
+            lastHoldDeclarationAt: now.addingTimeInterval(-200),
+            hidIdleAtLastDeclaration: 165,
+            now: now
+        )
+        try expect(delayNeg == nil, "negative displaySleepSeconds must return nil (no scheduled check)")
+    }
+
+    static func testEngineRefreshStatusSnapshotAndLifecycle() throws {
+        var cfg = PerceptorConfig()
+        cfg.paused = true
+        let engine = PerceptorEngine(config: cfg, visionRunner: VisionRunner(helperPath: "/nonexistent/helper"))
+        engine.start()
+        let snap = engine.refreshStatusSnapshot()
+        try expectEqual(snap.state, .paused)
+        try expect(snap.nextCheckInSeconds == nil, "paused engine must not schedule checks")
+        engine.stop()
     }
 
     // MARK: - 3D AC RMS Math

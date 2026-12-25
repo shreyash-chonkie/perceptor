@@ -136,13 +136,17 @@ private func runDoctor() -> Int32 {
     let allAsleep = power.isAllDisplaysAsleep()
     let extAssertion = power.hasExternalDisplaySleepAssertion()
     let audioRunning = power.isAudioOutputRunning()
-    let lead = min(config.leadTimeSeconds, max(5.0, displaySleepSec * 0.25))
-    let triggerAt = max(10.0, displaySleepSec - lead)
-
     print("\n[Power & Idle Timing]")
     print("  Power Source        : \(powerSource)")
-    print(String(format: "  Display Sleep Timer : %.0fs (%.1f min)", displaySleepSec, displaySleepSec / 60.0))
-    print(String(format: "  Perceptor Trigger   : %.0fs idle (lead %.0fs before dim)", triggerAt, lead))
+    if displaySleepSec <= 0 {
+        print("  Display Sleep Timer : Never (Perceptor dormant — no checks scheduled)")
+        print("  Perceptor Trigger   : Dormant (auto-resumes if Display Sleep changes)")
+    } else {
+        let lead = min(config.leadTimeSeconds, max(5.0, displaySleepSec * 0.25))
+        let triggerAt = max(10.0, displaySleepSec - lead)
+        print(String(format: "  Display Sleep Timer : %.0fs (%.1f min)", displaySleepSec, displaySleepSec / 60.0))
+        print(String(format: "  Perceptor Trigger   : %.0fs idle (lead %.0fs before dim)", triggerAt, lead))
+    }
     print(String(format: "  Current HIDIdleTime : %.2fs", hidIdleSec))
     print("  Screen Locked/Off   : \(locked ? "Yes" : "No")")
     print("  All Displays Asleep : \(allAsleep ? "Yes" : "No")")
@@ -241,7 +245,11 @@ private func runCheck(json: Bool) -> Int32 {
     if let cam = status.activeCameraName {
         print("  Camera         : \(cam)")
     }
-    print(String(format: "  HID Idle       : %.1fs / %.0fs (%@)", status.hidIdleSeconds, status.displaySleepSeconds, status.powerSource))
+    if status.displaySleepSeconds <= 0 {
+        print(String(format: "  HID Idle       : %.1fs / Never (%@)", status.hidIdleSeconds, status.powerSource))
+    } else {
+        print(String(format: "  HID Idle       : %.1fs / %.0fs (%@)", status.hidIdleSeconds, status.displaySleepSeconds, status.powerSource))
+    }
     print("  Owner-Only     : \(status.ownerOnlyEnabled ? "ON" : "OFF") (enrolled: \(status.ownerEnrolled ? "yes" : "no"))")
     return 0
 }

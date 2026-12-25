@@ -1,5 +1,20 @@
 import Foundation
 import Darwin
+import SystemConfiguration
+import notify
+
+private final class DynamicStoreObserverBox {
+    weak var engine: PerceptorEngine?
+    init(engine: PerceptorEngine) {
+        self.engine = engine
+    }
+}
+
+private let powerSettingsStoreCallback: SCDynamicStoreCallBack = { _, _, info in
+    guard let info = info else { return }
+    let box = Unmanaged<DynamicStoreObserverBox>.fromOpaque(info).takeUnretainedValue()
+    box.engine?.handlePowerSettingsChangedFromStore()
+}
 
 public final class PerceptorEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.shreyash.perceptor.engine", qos: .utility)
@@ -15,6 +30,9 @@ public final class PerceptorEngine: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var sigIntSource: DispatchSourceSignal?
     private var sigTermSource: DispatchSourceSignal?
+    private var dynamicStore: SCDynamicStore?
+    private var dynamicStoreBox: DynamicStoreObserverBox?
+    private var powerSourceNotifyToken: Int32 = NOTIFY_TOKEN_INVALID
     private var isRunning: Bool = false
 
     // Reading-hold tracking (since IOPMAssertionDeclareUserActivity does not reset HIDIdleTime)
@@ -67,20 +85,32 @@ public final class PerceptorEngine: @unchecked Sendable {
         let ownerEnrolled = KeychainStore.hasOwnerProfile()
 
         let initialState: EngineState
+        let initialSignal: CheckSignal
+        let initialDetail: String
         if config.paused {
             initialState = .paused
+            initialSignal = .paused
+            initialDetail = "Monitoring paused"
         } else if config.manualKeepAwake {
             initialState = .holdingAwake
+            initialSignal = .manualOverride
+            initialDetail = "Manual Keep Awake active"
+        } else if displaySleep <= 0 {
+            initialState = .dormantNeverSleep
+            initialSignal = .neverSleep
+            initialDetail = "Display sleep is set to Never"
         } else {
             initialState = .monitoring
+            initialSignal = .idle
+            initialDetail = "Waiting for idle threshold"
         }
 
         self._latestStatus = EngineStatus(
             state: initialState,
             mode: clamshell.isClamshell ? .clamshell : .laptop,
-            lastSignal: config.paused ? .paused : .idle,
+            lastSignal: initialSignal,
             lastCheckAt: nil,
-            lastCheckDetail: config.paused ? "Monitoring paused" : "Waiting for idle threshold",
+            lastCheckDetail: initialDetail,
             nextCheckInSeconds: nil,
             displaySleepSeconds: displaySleep,
             hidIdleSeconds: hidIdle,
@@ -111,7 +141,8 @@ public final class PerceptorEngine: @unchecked Sendable {
     }
 
     /// Computes how many seconds until the next attention check should run.
-    /// Returns `0` when a check is due immediately.
+    /// - Returns `nil` when `displaySleepSeconds <= 0` (Display Sleep is set to Never — dormant, no check scheduled).
+    /// - Returns `0` when a check is due immediately.
     public static func computeNextCheckDelay(
         displaySleepSeconds: Double,
         leadTimeSeconds: Double,
@@ -119,9 +150,9 @@ public final class PerceptorEngine: @unchecked Sendable {
         lastHoldDeclarationAt: Date?,
         hidIdleAtLastDeclaration: Double?,
         now: Date = Date()
-    ) -> Double {
+    ) -> Double? {
         guard displaySleepSeconds > 0 else {
-            return 60.0
+            return nil
         }
 
         let (_, triggerIdle) = computeScheduleParameters(
@@ -156,6 +187,7 @@ public final class PerceptorEngine: @unchecked Sendable {
             isRunning = true
             HardwareProbe.resetAllSPUAccelGyro()
             installSignalHandlersLocked()
+            installPowerSettingsObserversLocked()
             refreshCameraMetadataLocked()
             rescheduleLocked()
         }
@@ -164,6 +196,7 @@ public final class PerceptorEngine: @unchecked Sendable {
     public func stop() {
         queue.sync {
             cancelTimerLocked()
+            cancelPowerSettingsObserversLocked()
             cancelSignalHandlersLocked()
             isRunning = false
             lastHoldDeclarationAt = nil
@@ -207,6 +240,88 @@ public final class PerceptorEngine: @unchecked Sendable {
         return _latestStatus
     }
 
+    /// Re-reads live `displaySleep`, `hidIdle`, `powerSource`, and clamps/reschedules if power settings changed.
+    /// Ideal for menu bar `menuWillOpen` so the user always sees fresh countdowns and live settings.
+    public func refreshStatusSnapshot() -> EngineStatus {
+        return queue.sync {
+            let prev = currentStatus()
+            let cfg = currentConfigSnapshot()
+            let clamshell = HardwareProbe.readClamshellState()
+            let mode: HardwareMode = clamshell.isClamshell ? .clamshell : .laptop
+            let displaySleep = powerMonitor.displaySleepTimeoutSeconds()
+            let hidIdle = powerMonitor.hidIdleSeconds()
+            let powerSource = powerMonitor.currentPowerSource()
+            let ownerEnrolled = KeychainStore.hasOwnerProfile()
+
+            let timeoutChanged = abs(displaySleep - prev.displaySleepSeconds) > 0.5
+            let powerSourceChanged = powerSource != prev.powerSource
+            let modeChanged = mode != prev.mode
+            let dormantMismatch = !cfg.paused && !cfg.manualKeepAwake && ((displaySleep <= 0) != (prev.state == .dormantNeverSleep))
+
+            if timeoutChanged || powerSourceChanged || modeChanged || dormantMismatch {
+                rescheduleLocked(notify: false)
+                return currentStatus()
+            }
+
+            // Clear reading-hold state if user interacted with HID
+            if let priorIdle = hidIdleAtLastDeclaration, hidIdle < max(0.0, priorIdle - 1.0) {
+                lastHoldDeclarationAt = nil
+                hidIdleAtLastDeclaration = nil
+                if isRunning {
+                    rescheduleLocked(notify: false)
+                    return currentStatus()
+                }
+            }
+
+            let nextDelay: Double?
+            if !isRunning || cfg.paused {
+                nextDelay = nil
+            } else if cfg.manualKeepAwake {
+                if let rawDelay = Self.computeNextCheckDelay(
+                    displaySleepSeconds: displaySleep,
+                    leadTimeSeconds: cfg.leadTimeSeconds,
+                    hidIdleSeconds: hidIdle,
+                    lastHoldDeclarationAt: lastHoldDeclarationAt,
+                    hidIdleAtLastDeclaration: hidIdleAtLastDeclaration
+                ) {
+                    nextDelay = max(1.0, rawDelay)
+                } else {
+                    nextDelay = 60.0
+                }
+            } else if let rawDelay = Self.computeNextCheckDelay(
+                displaySleepSeconds: displaySleep,
+                leadTimeSeconds: cfg.leadTimeSeconds,
+                hidIdleSeconds: hidIdle,
+                lastHoldDeclarationAt: lastHoldDeclarationAt,
+                hidIdleAtLastDeclaration: hidIdleAtLastDeclaration
+            ) {
+                nextDelay = max(1.0, rawDelay)
+            } else {
+                nextDelay = nil
+            }
+
+            let refreshed = EngineStatus(
+                state: prev.state,
+                mode: mode,
+                lastSignal: prev.lastSignal,
+                lastCheckAt: prev.lastCheckAt,
+                lastCheckDetail: prev.lastCheckDetail,
+                nextCheckInSeconds: nextDelay,
+                displaySleepSeconds: displaySleep,
+                hidIdleSeconds: hidIdle,
+                powerSource: powerSource,
+                ownerEnrolled: ownerEnrolled,
+                ownerOnlyEnabled: cfg.ownerOnly,
+                paused: cfg.paused,
+                manualKeepAwake: cfg.manualKeepAwake,
+                cameraFallbackEnabled: cfg.cameraFallbackEnabled,
+                activeCameraName: lastKnownCameraName ?? prev.activeCameraName
+            )
+            publishStatus(refreshed, notify: false)
+            return refreshed
+        }
+    }
+
     public func handleTopologyChange() {
         queue.async { [weak self] in
             guard let self = self else { return }
@@ -214,6 +329,68 @@ public final class PerceptorEngine: @unchecked Sendable {
             self.hidIdleAtLastDeclaration = nil
             self.refreshCameraMetadataLocked()
             self.rescheduleLocked()
+        }
+    }
+
+    fileprivate func handlePowerSettingsChangedFromStore() {
+        // Delivered directly on `queue` via SCDynamicStoreSetDispatchQueue.
+        guard isRunning else { return }
+        rescheduleLocked()
+    }
+
+    // MARK: - Live Power Settings Observers (SCDynamicStore + Darwin notify)
+
+    private func installPowerSettingsObserversLocked() {
+        cancelPowerSettingsObserversLocked()
+
+        // 1. SCDynamicStore watching PowerManagement CurrentSettings (fires immediately on pmset / System Settings / AC<->Battery changes)
+        let box = DynamicStoreObserverBox(engine: self)
+        var context = SCDynamicStoreContext(
+            version: 0,
+            info: Unmanaged.passUnretained(box).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+        if let store = SCDynamicStoreCreate(
+            kCFAllocatorDefault,
+            "com.shreyash.perceptor.power-observer" as CFString,
+            powerSettingsStoreCallback,
+            &context
+        ) {
+            let keys = ["State:/IOKit/PowerManagement/CurrentSettings"] as CFArray
+            if SCDynamicStoreSetNotificationKeys(store, keys, nil),
+               SCDynamicStoreSetDispatchQueue(store, queue) {
+                self.dynamicStoreBox = box
+                self.dynamicStore = store
+            }
+        }
+
+        // 2. Darwin notify belt-and-suspenders for AC <-> Battery power source switches
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        let status = notify_register_dispatch(
+            "com.apple.system.powersources.source",
+            &token,
+            queue
+        ) { [weak self] _ in
+            guard let self = self, self.isRunning else { return }
+            self.rescheduleLocked()
+        }
+        if status == NOTIFY_STATUS_OK {
+            powerSourceNotifyToken = token
+        }
+    }
+
+    private func cancelPowerSettingsObserversLocked() {
+        if let store = dynamicStore {
+            SCDynamicStoreSetDispatchQueue(store, nil)
+            dynamicStore = nil
+        }
+        dynamicStoreBox = nil
+
+        if powerSourceNotifyToken != NOTIFY_TOKEN_INVALID {
+            notify_cancel(powerSourceNotifyToken)
+            powerSourceNotifyToken = NOTIFY_TOKEN_INVALID
         }
     }
 
@@ -259,7 +436,7 @@ public final class PerceptorEngine: @unchecked Sendable {
         }
     }
 
-    private func rescheduleLocked(preserveCurrentStatus: Bool = false) {
+    private func rescheduleLocked(preserveCurrentStatus: Bool = false, notify: Bool = true) {
         cancelTimerLocked()
 
         let cfg = currentConfigSnapshot()
@@ -287,7 +464,31 @@ public final class PerceptorEngine: @unchecked Sendable {
                 manualKeepAwake: cfg.manualKeepAwake,
                 cameraFallbackEnabled: cfg.cameraFallbackEnabled,
                 activeCameraName: lastKnownCameraName
-            ))
+            ), notify: notify)
+            return
+        }
+
+        // Display Sleep = Never: go truly dormant with NO periodic timer wakeups!
+        if !cfg.manualKeepAwake && displaySleep <= 0 {
+            lastHoldDeclarationAt = nil
+            hidIdleAtLastDeclaration = nil
+            publishStatus(EngineStatus(
+                state: .dormantNeverSleep,
+                mode: mode,
+                lastSignal: .neverSleep,
+                lastCheckAt: currentStatus().lastCheckAt,
+                lastCheckDetail: "Display sleep is set to Never",
+                nextCheckInSeconds: nil,
+                displaySleepSeconds: displaySleep,
+                hidIdleSeconds: hidIdle,
+                powerSource: powerSource,
+                ownerEnrolled: ownerEnrolled,
+                ownerOnlyEnabled: cfg.ownerOnly,
+                paused: false,
+                manualKeepAwake: false,
+                cameraFallbackEnabled: cfg.cameraFallbackEnabled,
+                activeCameraName: lastKnownCameraName
+            ), notify: notify)
             return
         }
 
@@ -297,7 +498,7 @@ public final class PerceptorEngine: @unchecked Sendable {
             hidIdleAtLastDeclaration = nil
         }
 
-        let delay = Self.computeNextCheckDelay(
+        let rawDelay = Self.computeNextCheckDelay(
             displaySleepSeconds: displaySleep,
             leadTimeSeconds: cfg.leadTimeSeconds,
             hidIdleSeconds: hidIdle,
@@ -305,7 +506,8 @@ public final class PerceptorEngine: @unchecked Sendable {
             hidIdleAtLastDeclaration: hidIdleAtLastDeclaration
         )
 
-        let effectiveDelay = max(1.0, delay)
+        // Manual Keep Awake when displaySleep == 0 still keeps a gentle 60s pulse; normal mode always has rawDelay != nil here.
+        let effectiveDelay = max(1.0, rawDelay ?? 60.0)
 
         if isRunning {
             let newTimer = DispatchSource.makeTimerSource(queue: queue)
@@ -322,7 +524,7 @@ public final class PerceptorEngine: @unchecked Sendable {
         let nextDetail: String
         let nextSignal: CheckSignal
 
-        if preserveCurrentStatus {
+        if preserveCurrentStatus && prev.state != .dormantNeverSleep {
             nextState = prev.state
             nextDetail = prev.lastCheckDetail
             nextSignal = prev.lastSignal
@@ -330,8 +532,12 @@ public final class PerceptorEngine: @unchecked Sendable {
             nextState = .holdingAwake
             nextDetail = "Manual Keep Awake active"
             nextSignal = .manualOverride
+        } else if prev.state == .dormantNeverSleep {
+            // Transitioned out of Display Sleep = Never back to a finite timeout
+            nextState = .monitoring
+            nextDetail = "Waiting for idle threshold"
+            nextSignal = .idle
         } else if prev.state == .noCameraClamshell || prev.state == .needsPermission || prev.state == .needsEnrollment {
-            // Re-evaluate special states when config/topology changes
             if prev.state == .needsEnrollment && (!cfg.ownerOnly || ownerEnrolled) {
                 nextState = .monitoring
                 nextDetail = "Waiting for idle threshold"
@@ -367,7 +573,7 @@ public final class PerceptorEngine: @unchecked Sendable {
             manualKeepAwake: cfg.manualKeepAwake,
             cameraFallbackEnabled: cfg.cameraFallbackEnabled,
             activeCameraName: lastKnownCameraName
-        ))
+        ), notify: notify)
     }
 
     private func timerFiredLocked() {
@@ -378,20 +584,30 @@ public final class PerceptorEngine: @unchecked Sendable {
         }
 
         let displaySleep = powerMonitor.displaySleepTimeoutSeconds()
+        if !cfg.manualKeepAwake && displaySleep <= 0 {
+            rescheduleLocked()
+            return
+        }
+
         let hidIdle = powerMonitor.hidIdleSeconds()
 
         // If user interacted recently and isn't near threshold yet, just go back to sleep!
-        let remaining = Self.computeNextCheckDelay(
-            displaySleepSeconds: displaySleep,
-            leadTimeSeconds: cfg.leadTimeSeconds,
-            hidIdleSeconds: hidIdle,
-            lastHoldDeclarationAt: lastHoldDeclarationAt,
-            hidIdleAtLastDeclaration: hidIdleAtLastDeclaration
-        )
+        if !cfg.manualKeepAwake {
+            guard let remaining = Self.computeNextCheckDelay(
+                displaySleepSeconds: displaySleep,
+                leadTimeSeconds: cfg.leadTimeSeconds,
+                hidIdleSeconds: hidIdle,
+                lastHoldDeclarationAt: lastHoldDeclarationAt,
+                hidIdleAtLastDeclaration: hidIdleAtLastDeclaration
+            ) else {
+                rescheduleLocked()
+                return
+            }
 
-        if remaining > 1.5 {
-            rescheduleLocked()
-            return
+            if remaining > 1.5 {
+                rescheduleLocked()
+                return
+            }
         }
 
         _ = executeCheckLocked(bypassIdleThreshold: false)
@@ -428,14 +644,18 @@ public final class PerceptorEngine: @unchecked Sendable {
 
             let nextDelay: Double?
             if isRunning && !cfg.paused {
-                nextDelay = max(1.0, Self.computeNextCheckDelay(
+                if let raw = Self.computeNextCheckDelay(
                     displaySleepSeconds: displaySleep,
                     leadTimeSeconds: cfg.leadTimeSeconds,
                     hidIdleSeconds: hidIdle,
                     lastHoldDeclarationAt: lastHoldDeclarationAt,
                     hidIdleAtLastDeclaration: hidIdleAtLastDeclaration,
                     now: now
-                ))
+                ) {
+                    nextDelay = max(1.0, raw)
+                } else {
+                    nextDelay = cfg.manualKeepAwake ? 60.0 : nil
+                }
             } else {
                 nextDelay = nil
             }
@@ -473,6 +693,15 @@ public final class PerceptorEngine: @unchecked Sendable {
                 signal: .manualOverride,
                 detail: "Manual Keep Awake active",
                 heldAwake: true
+            )
+        }
+
+        // Never run scheduled Stage 1 / Stage 2 checks when Display Sleep = Never
+        if !bypassIdleThreshold && displaySleep <= 0 {
+            return finish(
+                state: .dormantNeverSleep,
+                signal: .neverSleep,
+                detail: "Display sleep is set to Never"
             )
         }
 
@@ -628,10 +857,10 @@ public final class PerceptorEngine: @unchecked Sendable {
         return _config
     }
 
-    private func publishStatus(_ status: EngineStatus) {
+    private func publishStatus(_ status: EngineStatus, notify: Bool = true) {
         stateLock.lock()
         _latestStatus = status
-        let callback = _onStatusChange
+        let callback = notify ? _onStatusChange : nil
         stateLock.unlock()
         callback?(status)
     }

@@ -97,7 +97,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     // MARK: - NSMenuDelegate
 
     func menuWillOpen(_ menu: NSMenu) {
-        render(status: engine.currentStatus())
+        render(status: engine.refreshStatusSnapshot())
     }
 
     // MARK: - Rendering
@@ -140,6 +140,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         case .paused:
             symbolName = "eye.slash"
             accessibilityLabel = "Perceptor: Paused"
+        case .dormantNeverSleep:
+            symbolName = "moon.zzz"
+            accessibilityLabel = "Perceptor: Dormant (Display Sleep is Never)"
         case .noCameraClamshell:
             symbolName = "eye.trianglebadge.exclamationmark"
             accessibilityLabel = "Perceptor: No Camera in Clamshell"
@@ -183,6 +186,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return "Keeping Awake • \(modeLabel)"
         case .paused:
             return "Paused • \(modeLabel)"
+        case .dormantNeverSleep:
+            return "Dormant • Display Sleep is Never"
         case .noCameraClamshell:
             return "Paused — No camera in clamshell"
         case .needsPermission:
@@ -193,6 +198,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func formatDetailLine(_ status: EngineStatus) -> String {
+        if status.state == .dormantNeverSleep {
+            return "No checks scheduled • \(status.powerSource)"
+        }
         var parts: [String] = []
         if status.lastCheckAt != nil || !status.lastCheckDetail.isEmpty {
             let signalTitle = humanSignalName(status.lastSignal)
@@ -203,7 +211,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
         } else {
             let idle = formatDuration(status.hidIdleSeconds)
-            let sleep = formatDuration(status.displaySleepSeconds)
+            let sleep = status.displaySleepSeconds > 0 ? formatDuration(status.displaySleepSeconds) : "Never"
             parts.append("Idle \(idle) / \(sleep) • \(status.powerSource)")
         }
 
@@ -229,6 +237,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         case .ownerNotEnrolled: return "Not Enrolled"
         case .cameraInUse: return "Camera In Use"
         case .paused: return "Paused"
+        case .neverSleep: return "Display Sleep Never"
         case .error: return "Error"
         }
     }

@@ -154,9 +154,9 @@ private func runCheckCommand(config: PerceptorConfig) -> Int32 {
     }
 
     do {
-        let frame = try SingleFrameCapture.captureSingleFrame(device: camera)
-        let response = AttentionAnalyzer.analyzeCheck(
-            frame: frame,
+        let session = try LiveCaptureSession(device: camera)
+        let response = AttentionAnalyzer.analyzeBlinkSafeCheck(
+            session: session,
             cameraName: camera.localizedName,
             config: config,
             ownerProfile: preloadedProfile

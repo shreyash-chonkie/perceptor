@@ -47,7 +47,7 @@ else
     mkdir -p "$BIN_DIR" "$OBJ_DIR"
 
     COMMON_FLAGS=(-swift-version 5 -target arm64-apple-macosx14.0 -O)
-    CORE_FRAMEWORKS=(-framework IOKit -framework CoreGraphics -framework Security -framework CoreAudio)
+    CORE_FRAMEWORKS=(-framework IOKit -framework CoreGraphics -framework Security -framework CoreAudio -framework SystemConfiguration)
 
     swiftc "${COMMON_FLAGS[@]}" \
         -parse-as-library -emit-module -emit-object -whole-module-optimization \
