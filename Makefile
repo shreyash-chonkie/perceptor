@@ -9,7 +9,7 @@ SDKROOT ?= $(shell \
 export SDKROOT
 
 SWIFT_FLAGS = -swift-version 5 -target arm64-apple-macosx14.0
-CORE_FW = -framework IOKit -framework CoreGraphics -framework Security -framework CoreAudio -framework SystemConfiguration
+CORE_FW = -framework IOKit -framework CoreGraphics -framework CoreAudio -framework SystemConfiguration
 HAS_SWIFTPM := $(shell sh -c 'swift package --version >/dev/null 2>&1' 2>/dev/null && echo 1 || echo 0)
 
 .PHONY: build release test app install doctor clean

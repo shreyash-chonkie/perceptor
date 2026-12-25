@@ -80,7 +80,7 @@ public final class VisionRunner: @unchecked Sendable {
         return nil
     }
 
-    public func runCheck(config: PerceptorConfig, timeoutSeconds: Double = 8.0) -> VisionCheckResponse {
+    public func runCheck(config: PerceptorConfig, timeoutSeconds: Double = 12.0) -> VisionCheckResponse {
         guard let helper = resolvedHelperPath else {
             return VisionCheckResponse(
                 attending: false,
@@ -187,6 +187,22 @@ public final class VisionRunner: @unchecked Sendable {
             return nil
         }
         return decodeJSON(VisionCamerasResponse.self, from: result.stdout)
+    }
+
+    public func requestCameraPermission(timeoutSeconds: Double = 60.0) -> VisionPermissionResponse? {
+        guard let helper = resolvedHelperPath else {
+            return nil
+        }
+
+        let result = runHelper(
+            executablePath: helper,
+            arguments: ["--request-permissions"],
+            timeoutSeconds: timeoutSeconds
+        )
+        guard !result.timedOut else {
+            return nil
+        }
+        return decodeJSON(VisionPermissionResponse.self, from: result.stdout)
     }
 
     private struct ProcessResult {

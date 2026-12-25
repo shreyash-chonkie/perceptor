@@ -26,6 +26,8 @@ func main() -> Int32 {
     case "-h", "--help", "help":
         printUsage()
         return 0
+    case "setup":
+        return runSetup()
     case "doctor":
         return runDoctor()
     case "check":
@@ -58,10 +60,11 @@ private func printUsage() {
       perceptor <command> [options]
 
     COMMANDS:
+      setup                         Request camera permission upfront and verify readiness
       doctor                        Live hardware, display, SPU, camera & enrollment diagnostics
       check [--json]                Run one full attention check pipeline immediately
-      enroll [--samples N]          Enroll your face locally into Keychain (default: 5 samples; zero photos saved)
-      unenroll                      Delete enrolled face vectors from Keychain
+      enroll [--samples N]          Enroll your face locally (default: 5 samples; 0600 file, zero photos saved)
+      unenroll                      Delete enrolled face vectors from local storage
       status                        Show current config, enrollment, and Perceptor.app / LaunchAgent state
       config [options]              View or update ~/Library/Application Support/Perceptor/config.json
         --owner-only on|off         Require enrolled owner match ("Detect Me")
@@ -72,6 +75,52 @@ private func printUsage() {
       uninstall                     Stop & remove LaunchAgent
       help, --help, -h              Show this help message
     """)
+}
+
+// MARK: - Setup
+
+private func runSetup() -> Int32 {
+    print("Perceptor Upfront Setup")
+    print("=======================")
+    let runner = VisionRunner()
+
+    guard let initialCams = runner.queryCameras() else {
+        fputs("ERROR: Could not locate perceptor-vision helper. Build first with `make app`.\n", stderr)
+        return 1
+    }
+
+    var authStatus = initialCams.authorizationStatus
+    if authStatus == 0 {
+        print("Requesting camera permission upfront (so Perceptor never interrupts you mid-reading)...")
+        fflush(stdout)
+        if let perm = runner.requestCameraPermission(timeoutSeconds: 60.0) {
+            authStatus = perm.status
+        } else {
+            fputs("ERROR: Camera permission request timed out or failed.\n", stderr)
+            return 1
+        }
+    }
+
+    print("  Camera Permission   : \(formatAuthStatus(authStatus))")
+    if let cam = initialCams.selectedCamera {
+        print("  Selected Camera     : \(cam.name) [transport='\(cam.transport)']")
+    } else {
+        print("  Selected Camera     : None currently eligible")
+    }
+
+    if let profile = KeychainStore.loadOwnerProfile() {
+        print("  Owner Profile       : Enrolled (\(profile.templates.count) local vectors in 0600 storage)")
+    } else {
+        print("  Owner Profile       : Not enrolled yet — run `perceptor enroll` to enable Owner-Only (\"Detect Me\")")
+    }
+
+    if authStatus == 3 {
+        print("\nReady! Perceptor will never ask for camera permission mid-reading.")
+        return 0
+    } else {
+        print("\nCamera access is not granted. Enable Perceptor in System Settings → Privacy & Security → Camera.")
+        return 1
+    }
 }
 
 // MARK: - Doctor
@@ -270,7 +319,7 @@ private func runEnroll(args: [String]) -> Int32 {
     }
 
     print("Enrolling your face locally (\(samples) samples, ~\(Int(Double(samples) * 0.7))s)...")
-    print("Look naturally at your screen. Zero photos are saved; only anonymous feature vectors are stored in macOS Keychain.")
+    print("Look naturally at your screen. Zero photos are saved; only anonymous feature vectors are stored locally (0600 file, zero network, zero iCloud).")
     fflush(stdout)
 
     let runner = VisionRunner()
@@ -288,7 +337,7 @@ private func runEnroll(args: [String]) -> Int32 {
 private func runUnenroll() -> Int32 {
     do {
         try KeychainStore.deleteOwnerProfile()
-        print("Deleted enrolled owner face vectors from Keychain.")
+        print("Deleted enrolled owner face vectors from local storage.")
         return 0
     } catch {
         fputs("Failed to delete owner profile: \(error.localizedDescription)\n", stderr)

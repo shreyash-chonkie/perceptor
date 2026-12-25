@@ -26,6 +26,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBarController = StatusBarController(engine: engine, visionRunner: visionRunner)
         registerTopologyNotifications()
         engine.start()
+
+        // Request camera permission upfront at launch (never mid-reading) if Camera Fallback is enabled.
+        if engine.config.cameraFallbackEnabled {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                if let cams = self.visionRunner.queryCameras() {
+                    if cams.authorizationStatus == 0 {
+                        let perm = self.visionRunner.requestCameraPermission(timeoutSeconds: 60.0)
+                        self.engine.handleTopologyChange()
+                        self.statusBarController?.updateCameraAuthStatus(perm?.status)
+                    } else {
+                        self.statusBarController?.updateCameraAuthStatus(cams.authorizationStatus)
+                    }
+                }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

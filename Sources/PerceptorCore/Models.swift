@@ -156,6 +156,16 @@ public struct VisionCamerasResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct VisionPermissionResponse: Codable, Equatable, Sendable {
+    public let authorized: Bool
+    public let status: Int
+
+    public init(authorized: Bool, status: Int) {
+        self.authorized = authorized
+        self.status = status
+    }
+}
+
 public struct OwnerProfile: Codable, Equatable, Sendable {
     public var version: Int
     public var enrolledAt: Date

@@ -284,9 +284,10 @@ final class LiveCaptureSession {
 }
 
 final class SingleFrameCapture {
-    static let fastAcceptMeanY: Double = 20.0
-    static let maxWarmupFrames: Int = 8
-    static let warmupTimeoutMs: Double = 1500.0
+    static let fastAcceptMeanY: Double = 35.0
+    static let maxWarmupFrames: Int = 5
+    static let warmupTimeoutMs: Double = 600.0
+    static let aeStabilizeDeltaY: Double = 1.5
 
     private static func configureDeviceFormat(_ device: AVCaptureDevice) {
         do {
@@ -427,6 +428,7 @@ private final class DemandFrameDelegate: NSObject, AVCaptureVideoDataOutputSampl
     private var mode: Mode = .idle
     private var firstFrameMs: Double?
     private var frameCount: Int = 0
+    private var previousMeanY: Double?
     private var bestBuffer: CVPixelBuffer?
     private var bestMeanY: Double = -1.0
     private var capturedAtMs: Double = 0.0
@@ -441,6 +443,7 @@ private final class DemandFrameDelegate: NSObject, AVCaptureVideoDataOutputSampl
         clearBufferedFrame()
         firstFrameMs = nil
         frameCount = 0
+        previousMeanY = nil
         capturedAtMs = startMs
         mode = .initialWarmup(startMs: startMs, semaphore: semaphore)
     }
@@ -489,8 +492,16 @@ private final class DemandFrameDelegate: NSObject, AVCaptureVideoDataOutputSampl
                 capturedAtMs = now
             }
 
+            let stabilized: Bool
+            if frameCount > 2, let prev = previousMeanY {
+                stabilized = abs(meanY - prev) < SingleFrameCapture.aeStabilizeDeltaY
+            } else {
+                stabilized = false
+            }
+            previousMeanY = meanY
+
             let warmupElapsed = now - (firstFrameMs ?? startMs)
-            if frameCount >= maxWarmupFrames || warmupElapsed >= warmupTimeoutMs {
+            if stabilized || frameCount >= maxWarmupFrames || warmupElapsed >= warmupTimeoutMs {
                 mode = .idle
                 semaphore.signal()
             }
@@ -547,6 +558,7 @@ private final class SpacedEnrollmentDelegate: NSObject, AVCaptureVideoDataOutput
     private var startMs: Double = 0
     private var firstFrameMs: Double?
     private var warmupFrameCount: Int = 0
+    private var previousWarmupMeanY: Double?
     private var warmupComplete: Bool = false
     private var bestWarmupBuffer: CVPixelBuffer?
     private var bestWarmupMeanY: Double = -1.0
@@ -610,8 +622,16 @@ private final class SpacedEnrollmentDelegate: NSObject, AVCaptureVideoDataOutput
                 bestWarmupMeanY = meanY
             }
 
+            let stabilized: Bool
+            if warmupFrameCount > 2, let prev = previousWarmupMeanY {
+                stabilized = abs(meanY - prev) < SingleFrameCapture.aeStabilizeDeltaY
+            } else {
+                stabilized = false
+            }
+            previousWarmupMeanY = meanY
+
             let warmupElapsed = now - (firstFrameMs ?? startMs)
-            if warmupFrameCount >= maxWarmupFrames || warmupElapsed >= warmupTimeoutMs {
+            if stabilized || warmupFrameCount >= maxWarmupFrames || warmupElapsed >= warmupTimeoutMs {
                 warmupComplete = true
                 if let best = bestWarmupBuffer {
                     let luma = bestWarmupMeanY

@@ -25,7 +25,7 @@ private func maybeExecCLI() {
     let invokedName = URL(fileURLWithPath: arg0).lastPathComponent
     let firstArg = args.count > 1 ? args[1] : nil
     let cliCommands: Set<String> = [
-        "doctor", "check", "enroll", "unenroll",
+        "setup", "doctor", "check", "enroll", "unenroll",
         "status", "config", "install", "uninstall",
         "help", "--help", "-h",
     ]

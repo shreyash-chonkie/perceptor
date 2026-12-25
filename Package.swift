@@ -30,7 +30,6 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("IOKit"),
                 .linkedFramework("CoreGraphics"),
-                .linkedFramework("Security"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("SystemConfiguration")
             ]

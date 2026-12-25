@@ -47,7 +47,7 @@ else
     mkdir -p "$BIN_DIR" "$OBJ_DIR"
 
     COMMON_FLAGS=(-swift-version 5 -target arm64-apple-macosx14.0 -O)
-    CORE_FRAMEWORKS=(-framework IOKit -framework CoreGraphics -framework Security -framework CoreAudio -framework SystemConfiguration)
+    CORE_FRAMEWORKS=(-framework IOKit -framework CoreGraphics -framework CoreAudio -framework SystemConfiguration)
 
     swiftc "${COMMON_FLAGS[@]}" \
         -parse-as-library -emit-module -emit-object -whole-module-optimization \
@@ -149,11 +149,15 @@ if [[ "$INSTALL" == "true" ]]; then
     cp -R "$APP_BUNDLE" "$DEST_APP"
     ln -sf "$DEST_APP/Contents/MacOS/perceptor" "$CLI_LINK"
 
+    # Remove any legacy Keychain item from earlier builds so SecurityAgent never prompts
+    security delete-generic-password -s "com.shreyash.perceptor.owner" >/dev/null 2>&1 || true
+
     echo "==> Installed app : $DEST_APP"
     echo "==> Installed CLI : $CLI_LINK"
     echo ""
     echo "Next steps:"
     echo "  open \"$DEST_APP\""
+    echo "  \"$CLI_LINK\" setup"
     echo "  \"$CLI_LINK\" doctor"
     echo "  \"$CLI_LINK\" enroll"
 fi

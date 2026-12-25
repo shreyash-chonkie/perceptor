@@ -4,6 +4,7 @@ import PerceptorCore
 
 private enum CommandMode {
     case cameras
+    case requestPermissions
     case check
     case enroll(samples: Int)
 }
@@ -34,6 +35,9 @@ private func parseArguments() -> ParsedArgs? {
         switch arg {
         case "--cameras":
             mode = .cameras
+            index += 1
+        case "--request-permissions":
+            mode = .requestPermissions
             index += 1
         case "--check":
             mode = .check
@@ -76,8 +80,8 @@ private func loadConfig(overridePath: String?) -> PerceptorConfig {
     return PerceptorConfig.load()
 }
 
-/// Checks camera authorization, prompting once if .notDetermined with a 20s timeout.
-private func ensureCameraAuthorized(timeoutSeconds: Double = 20.0) -> Bool {
+/// Checks camera authorization, prompting once if .notDetermined (only for explicit user actions).
+private func ensureCameraAuthorized(timeoutSeconds: Double = 60.0) -> Bool {
     let status = AVCaptureDevice.authorizationStatus(for: .video)
     switch status {
     case .authorized:
@@ -104,12 +108,24 @@ private func runCamerasCommand() -> Int32 {
     return 0
 }
 
+private func runRequestPermissionsCommand() -> Int32 {
+    let granted = ensureCameraAuthorized(timeoutSeconds: 60.0)
+    let status = AVCaptureDevice.authorizationStatus(for: .video)
+    let response = VisionPermissionResponse(
+        authorized: granted && status == .authorized,
+        status: status.rawValue
+    )
+    writeJSON(response)
+    return 0
+}
+
 private func runCheckCommand(config: PerceptorConfig) -> Int32 {
-    guard ensureCameraAuthorized(timeoutSeconds: 20.0) else {
+    // Background --check MUST NEVER trigger a modal camera permission prompt mid-reading.
+    guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
         writeJSON(VisionCheckResponse(
             attending: false,
             signal: .cameraPermissionDenied,
-            error: "Camera permission denied or restricted.",
+            error: "Camera permission not granted.",
             metrics: nil
         ))
         return 0
@@ -175,7 +191,7 @@ private func runCheckCommand(config: PerceptorConfig) -> Int32 {
 }
 
 private func runEnrollCommand(samples: Int, config: PerceptorConfig) -> Int32 {
-    guard ensureCameraAuthorized(timeoutSeconds: 20.0) else {
+    guard ensureCameraAuthorized(timeoutSeconds: 60.0) else {
         writeJSON(VisionEnrollResponse(
             success: false,
             sampleCount: 0,
@@ -265,7 +281,7 @@ private func runEnrollCommand(samples: Int, config: PerceptorConfig) -> Int32 {
             success: false,
             sampleCount: templates.count,
             cameraName: camera.localizedName,
-            error: "Failed to save owner profile to Keychain: \(error.localizedDescription)"
+            error: "Failed to save owner profile: \(error.localizedDescription)"
         ))
         return 0
     }
@@ -282,7 +298,7 @@ private func runEnrollCommand(samples: Int, config: PerceptorConfig) -> Int32 {
 // MARK: - Entry Point
 
 guard let parsed = parseArguments() else {
-    let usage = "Usage: perceptor-vision [--cameras | --check | --enroll [--samples N]] [--config <path>]\n"
+    let usage = "Usage: perceptor-vision [--cameras | --request-permissions | --check | --enroll [--samples N]] [--config <path>]\n"
     FileHandle.standardError.write(Data(usage.utf8))
     exit(2)
 }
@@ -293,6 +309,8 @@ let exitCode: Int32
 switch parsed.mode {
 case .cameras:
     exitCode = runCamerasCommand()
+case .requestPermissions:
+    exitCode = runRequestPermissionsCommand()
 case .check:
     exitCode = runCheckCommand(config: config)
 case .enroll(let samples):

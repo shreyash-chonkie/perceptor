@@ -27,7 +27,8 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 ## Privacy & Battery Guarantees (Measured on Apple M4 Pro)
 
 - **100% Local & Zero Network**: Zero `URLSession`, sockets, or network code anywhere in the codebase.
-- **Zero Photos Saved**: No JPEG/PNG encoding or image disk writes. Every `CVPixelBuffer` is explicitly `memset`-zeroed in RAM before exiting. Owner enrollment stores only 768-dimensional Vision FeaturePrint vectors in your local macOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, no iCloud sync).
+- **Zero Photos Saved**: No JPEG/PNG encoding or image disk writes. Every `CVPixelBuffer` is explicitly `memset`-zeroed in RAM before exiting. Owner enrollment stores only 768-dimensional Vision FeaturePrint vectors strictly locally in `~/Library/Application Support/Perceptor/owner-profile.json` (`0600` permissions, zero network, zero iCloud, zero Keychain ACL popups).
+- **Upfront Permissions Only**: Camera access is requested once at launch / setup (`perceptor setup` or `Grant Camera Access…`) — background checks never interrupt you with permission dialogs mid-reading.
 - **Isolated Memory Footprint**: `Perceptor.app` and `PerceptorCore` do **not** link `AVFoundation` or `Vision`. CoreMediaIO/Vision memory (~25–144 MB) lives strictly inside the ephemeral `perceptor-vision` subprocess and disappears the instant a check finishes, keeping `Perceptor.app` lightweight and idle at **~0.0% CPU**.
 - **Negligible Energy Impact**:
   - Apple Vision ANE inference: **5.1 ms** warm (**8.0 ms** with Owner FeaturePrint) at `640×480`.
@@ -72,6 +73,7 @@ make test
 - `eye` — Monitoring (idle-gated, sleeping until right before display dim)
 - `eye.fill` — Actively keeping display awake
 - `eye.slash` — Paused
+- `moon.zzz` — Dormant (macOS Display Sleep is set to Never — zero checks scheduled)
 - `eye.trianglebadge.exclamationmark` — Action needed (no wired camera in clamshell, camera permission needed, or face enrollment needed)
 
 From the menu bar dropdown you can pause/resume monitoring, toggle **Keep Awake Now (Manual)**, trigger **Run Check Now**, toggle **Owner-Only ("Detect Me")**, enroll/clear your face, switch between **Smart Cascade** and **Sensors-Only** mode, enable **Keep Awake While Audio Playing**, and toggle **Start at Login**.
@@ -81,10 +83,11 @@ From the menu bar dropdown you can pause/resume monitoring, toggle **Keep Awake 
 ## CLI Reference
 
 ```bash
+perceptor setup                                # Request camera permission upfront & verify readiness
 perceptor doctor                               # Live hardware, display, SPU, camera & enrollment report
 perceptor check [--json]                       # Run 1 full pipeline check immediately
-perceptor enroll [--samples 5]                 # Enroll your face locally into Keychain (zero photos saved)
-perceptor unenroll                             # Delete enrolled face vectors from Keychain
+perceptor enroll [--samples 5]                 # Enroll your face locally (0600 file, zero photos saved)
+perceptor unenroll                             # Delete enrolled face vectors from local storage
 perceptor status                               # Show current config, enrollment & LaunchAgent status
 perceptor config [options]                     # View or update config.json
   --owner-only on|off                          # Require enrolled owner match (default: on)

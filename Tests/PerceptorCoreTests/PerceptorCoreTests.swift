@@ -175,7 +175,7 @@ enum PerceptorCoreTestSuite {
     static func testKeychainStoreFileOverrideRoundTrip() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("perceptor-kc-\(UUID().uuidString)", isDirectory: true)
-        let overrideURL = tmpDir.appendingPathComponent("owner.json")
+        let overrideURL = tmpDir.appendingPathComponent("owner-profile.json")
 
         KeychainStore.testFileOverrideURL = overrideURL
         defer {
@@ -183,6 +183,10 @@ enum PerceptorCoreTestSuite {
             try? FileManager.default.removeItem(at: tmpDir)
         }
 
+        try expect(
+            KeychainStore.defaultProfileURL.path.hasSuffix("Application Support/Perceptor/owner-profile.json"),
+            "defaultProfileURL must point to Application Support/Perceptor/owner-profile.json"
+        )
         try expect(!KeychainStore.hasOwnerProfile(), "should not exist before save")
         try expect(KeychainStore.loadOwnerProfile() == nil, "load should be nil before save")
 
@@ -193,6 +197,15 @@ enum PerceptorCoreTestSuite {
         )
         try KeychainStore.saveOwnerProfile(profile)
         try expect(KeychainStore.hasOwnerProfile(), "should exist after save")
+
+        // Verify strict local POSIX permissions: directory 0700, profile file 0600
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: tmpDir.path)
+        let dirPerms = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        try expectEqual(dirPerms & 0o777, 0o700, "owner profile directory must be 0700")
+
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: overrideURL.path)
+        let filePerms = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        try expectEqual(filePerms & 0o777, 0o600, "owner profile file must be 0600")
 
         let loaded = KeychainStore.loadOwnerProfile()
         try expectEqual(loaded?.version, 1)
@@ -401,5 +414,10 @@ enum PerceptorCoreTestSuite {
         let camerasData = try encoder.encode(cameras)
         let camerasDecoded = try decoder.decode(VisionCamerasResponse.self, from: camerasData)
         try expectEqual(camerasDecoded, cameras)
+
+        let perm = VisionPermissionResponse(authorized: true, status: 3)
+        let permData = try encoder.encode(perm)
+        let permDecoded = try decoder.decode(VisionPermissionResponse.self, from: permData)
+        try expectEqual(permDecoded, perm)
     }
 }

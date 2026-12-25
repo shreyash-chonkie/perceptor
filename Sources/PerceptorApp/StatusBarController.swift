@@ -10,6 +10,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private let statusLineItem = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let detailLineItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let grantCameraAccessItem = NSMenuItem(title: "Grant Camera Access…", action: #selector(grantCameraAccess), keyEquivalent: "")
     private let pauseItem = NSMenuItem(title: "Pause Monitoring", action: #selector(togglePause), keyEquivalent: "")
     private let manualKeepAwakeItem = NSMenuItem(title: "Keep Awake Now (Manual)", action: #selector(toggleManualKeepAwake), keyEquivalent: "")
     private let runCheckNowItem = NSMenuItem(title: "Run Check Now", action: #selector(runCheckNow), keyEquivalent: "")
@@ -23,6 +24,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private var isCheckingNow = false
     private var isEnrolling = false
+    private var isRequestingPermission = false
+    private var cameraAuthStatus: Int?
     private let workQueue = DispatchQueue(label: "com.shreyash.perceptor.ui-actions", qos: .userInitiated)
 
     init(engine: PerceptorEngine, visionRunner: VisionRunner) {
@@ -55,14 +58,33 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    func updateCameraAuthStatus(_ status: Int?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.cameraAuthStatus = status
+            self.render(status: self.engine.currentStatus())
+        }
+    }
+
+    func refreshCameraAuthStatusAsync() {
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            if let cams = self.visionRunner.queryCameras() {
+                self.updateCameraAuthStatus(cams.authorizationStatus)
+            }
+        }
+    }
+
     private func setupMenu() {
         menu.delegate = self
         menu.autoenablesItems = false
 
         statusLineItem.isEnabled = false
         detailLineItem.isEnabled = false
+        grantCameraAccessItem.isHidden = true
 
         for item in [
+            grantCameraAccessItem,
             pauseItem,
             manualKeepAwakeItem,
             runCheckNowItem,
@@ -79,6 +101,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(statusLineItem)
         menu.addItem(detailLineItem)
+        menu.addItem(grantCameraAccessItem)
         menu.addItem(.separator())
         menu.addItem(pauseItem)
         menu.addItem(manualKeepAwakeItem)
@@ -98,6 +121,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         render(status: engine.refreshStatusSnapshot())
+        refreshCameraAuthStatusAsync()
     }
 
     // MARK: - Rendering
@@ -107,6 +131,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         statusLineItem.title = formatStatusHeadline(status)
         detailLineItem.title = formatDetailLine(status)
+
+        let needsCameraAuth: Bool
+        if let auth = cameraAuthStatus {
+            needsCameraAuth = (auth != 3) && (status.cameraFallbackEnabled || status.state == .needsPermission)
+        } else {
+            needsCameraAuth = (status.state == .needsPermission)
+        }
+        grantCameraAccessItem.isHidden = !needsCameraAuth
+        grantCameraAccessItem.title = isRequestingPermission ? "Requesting Camera Access…" : "Grant Camera Access…"
+        grantCameraAccessItem.isEnabled = !isRequestingPermission
 
         pauseItem.title = status.paused ? "Resume Monitoring" : "Pause Monitoring"
         manualKeepAwakeItem.state = status.manualKeepAwake ? .on : .off
@@ -297,7 +331,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let prompt = NSAlert()
         prompt.alertStyle = .informational
         prompt.messageText = "Enroll Your Face (100% Local)"
-        prompt.informativeText = "Look naturally at your screen for 3 seconds — zero photos are saved.\n\nPerceptor extracts 5 anonymous Vision feature vectors in RAM and stores them only in your local macOS Keychain."
+        prompt.informativeText = "Look naturally at your screen for 3 seconds — zero photos are saved.\n\nPerceptor extracts 5 anonymous Vision feature vectors in RAM and stores them strictly locally in ~/Library/Application Support/Perceptor/owner-profile.json (0600 permissions, zero network, zero iCloud)."
         prompt.addButton(withTitle: "Start Enrollment")
         prompt.addButton(withTitle: "Cancel")
 
@@ -350,11 +384,65 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    @objc private func grantCameraAccess() {
+        guard !isRequestingPermission else { return }
+        isRequestingPermission = true
+        render(status: engine.currentStatus())
+
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            let currentAuth = self.visionRunner.queryCameras()?.authorizationStatus ?? self.cameraAuthStatus ?? 0
+            if currentAuth == 0 {
+                let perm = self.visionRunner.requestCameraPermission(timeoutSeconds: 60.0)
+                self.engine.handleTopologyChange()
+                let updated = self.engine.currentStatus()
+                DispatchQueue.main.async {
+                    self.isRequestingPermission = false
+                    self.cameraAuthStatus = perm?.status
+                    self.render(status: updated)
+                }
+            } else if currentAuth == 1 || currentAuth == 2 {
+                DispatchQueue.main.async {
+                    self.isRequestingPermission = false
+                    self.cameraAuthStatus = currentAuth
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    self.render(status: self.engine.currentStatus())
+                }
+            } else {
+                self.engine.handleTopologyChange()
+                let updated = self.engine.currentStatus()
+                DispatchQueue.main.async {
+                    self.isRequestingPermission = false
+                    self.cameraAuthStatus = currentAuth
+                    self.render(status: updated)
+                }
+            }
+        }
+    }
+
     @objc private func toggleCameraFallback() {
+        var turnedOn = false
         engine.updateConfig { cfg in
             cfg.cameraFallbackEnabled.toggle()
+            turnedOn = cfg.cameraFallbackEnabled
         }
         refresh()
+
+        if turnedOn {
+            workQueue.async { [weak self] in
+                guard let self else { return }
+                guard let cams = self.visionRunner.queryCameras() else { return }
+                if cams.authorizationStatus == 0 {
+                    let perm = self.visionRunner.requestCameraPermission(timeoutSeconds: 60.0)
+                    self.engine.handleTopologyChange()
+                    self.updateCameraAuthStatus(perm?.status)
+                } else {
+                    self.updateCameraAuthStatus(cams.authorizationStatus)
+                }
+            }
+        }
     }
 
     @objc private func toggleAudioGuard() {
