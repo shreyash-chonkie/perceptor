@@ -1,14 +1,98 @@
 # Perceptor
 
-Ultra-lightweight, 100% local attention & presence daemon for Apple Silicon Macs (M2–M4+).
+Ultra-lightweight, 100% local attention & presence service for Apple Silicon Macs (M2–M4+).
 
-Perceptor keeps your Mac's display awake while you are reading or looking at the screen — without disabling display sleep, draining battery, or streaming data anywhere.
+Perceptor keeps your Mac's display awake while you are reading or looking at the screen — without disabling display sleep, draining battery, or sending a single byte over the network.
 
-## Core Principles
+---
 
-- **100% Local**: Zero network calls, zero telemetry, zero frames written to disk.
-- **Idle-Gated (~0% Overhead)**: Completely asleep while you are typing or moving the mouse. Only wakes up seconds before macOS would dim/sleep the display.
-- **Sensor Cascade**: Uses zero-LED hardware sensors first (SPU IMU, lid angle, trackpad touch, power/display context) and only falls back to a sub-second on-demand single-frame Vision check when you are sitting completely still.
-- **Clamshell & Laptop Aware**: Works seamlessly whether your MacBook is open on your lap/desk or closed in clamshell mode with an external monitor and webcam.
+## How the Smart Cascade Works
 
-See [`docs/PLAN.md`](docs/PLAN.md) for the complete hardware research findings, sensor trade-off analysis, power math, and implementation roadmap.
+While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a single idle-gated timer (**~0.0% CPU, zero wakeups, camera OFF**). It wakes up only seconds before macOS would dim the display (`displaysleep - 15s`, e.g., at `165s` on a 3-minute display sleep timer) and runs a tiered cascade:
+
+1. **Stage 0 — Zero-Cost Pre-Checks (<0.2 ms)**:
+   - Skips immediately if the screen is locked/off-console, displays are already asleep, or another app holds a `PreventUserIdleDisplaySleep` assertion (video playback, calls, `caffeinate`).
+2. **Stage 1 — Non-Camera Sensors (Laptop Mode Only, Zero LEDs)**:
+   - **Trackpad Multitouch** (`MultitouchSupport`): detects a resting palm or finger that doesn't reset macOS's HID timer.
+   - **SPU Accelerometer** (1.5s burst at 100 Hz on Apple Silicon M2–M4+): detects subtle lap sway or desk touch, then immediately writes `ReportInterval = 0` so the SPU returns to `0.0 Hz` with zero power leak.
+   - In **Clamshell Mode** (lid closed on external monitor), Stage 1 is skipped automatically.
+3. **Stage 2 — Ephemeral Single-Frame Vision Helper (`perceptor-vision`)**:
+   - Invoked only when you are completely motionless right before display sleep.
+   - **Deterministic Physical Camera Routing**: prefers the built-in FaceTime camera in Laptop Mode and your wired USB webcam in Clamshell Mode. Strictly excludes Continuity Camera (`'othr'`, iPhone/iPad) and Desk View, and skips if the camera is already in use.
+   - Captures **one** `640×480` frame (~440–600 ms camera-on), immediately calls `stopRunning()`, evaluates face pose/gaze (yaw, pitch, eye aspect ratio, pupil position, chin-down ratio) plus optional local **Owner-Only ("Detect Me")** matching on the Apple Neural Engine, zeroes every plane of the `CVPixelBuffer` in RAM, and exits immediately.
+   - If you are looking at the screen, Perceptor calls `IOPMAssertionDeclareUserActivity` to cleanly reset macOS's native display timer without holding a sticky assertion. Otherwise, macOS dims and locks right on schedule.
+
+---
+
+## Privacy & Battery Guarantees (Measured on Apple M4 Pro)
+
+- **100% Local & Zero Network**: Zero `URLSession`, sockets, or network code anywhere in the codebase.
+- **Zero Photos Saved**: No JPEG/PNG encoding or image disk writes. Every `CVPixelBuffer` is explicitly `memset`-zeroed in RAM before exiting. Owner enrollment stores only 768-dimensional Vision FeaturePrint vectors in your local macOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, no iCloud sync).
+- **Isolated Memory Footprint**: `Perceptor.app` and `PerceptorCore` do **not** link `AVFoundation` or `Vision`. CoreMediaIO/Vision memory (~25–144 MB) lives strictly inside the ephemeral `perceptor-vision` subprocess and disappears the instant a check finishes, keeping `Perceptor.app` lightweight and idle at **~0.0% CPU**.
+- **Negligible Energy Impact**:
+  - Apple Vision ANE inference: **5.1 ms** warm (**8.0 ms** with Owner FeaturePrint) at `640×480`.
+  - 30 minutes of completely motionless reading ≈ **~0.003% battery** (<0.05% across an 8-hour workday).
+  - SPU accelerometer returns to **0.0 Hz** immediately after every burst (`ReportInterval = 0`).
+
+---
+
+## Build & Install
+
+Requires macOS 14+ on Apple Silicon and Xcode Command Line Tools (`swift`).
+
+```bash
+# Build and sign build/Perceptor.app (auto-selects matching macOS SDK)
+make app
+
+# Run live hardware, SPU, display & camera diagnostics
+make doctor
+
+# Launch the menu bar app
+open build/Perceptor.app
+
+# (Optional) Install to ~/Applications/Perceptor.app and symlink ~/.local/bin/perceptor
+make install
+
+# Enroll your face locally for Owner-Only ("Detect Me") mode (default ON)
+./build/Perceptor.app/Contents/MacOS/perceptor enroll
+```
+
+You can also run unit tests at any time:
+
+```bash
+make test
+```
+
+---
+
+## Menu Bar Controls
+
+`Perceptor.app` runs as a pure menu bar utility (`LSUIElement = true`, no Dock icon) with SF Symbol status indicators:
+
+- `eye` — Monitoring (idle-gated, sleeping until right before display dim)
+- `eye.fill` — Actively keeping display awake
+- `eye.slash` — Paused
+- `eye.trianglebadge.exclamationmark` — Action needed (no wired camera in clamshell, camera permission needed, or face enrollment needed)
+
+From the menu bar dropdown you can pause/resume monitoring, toggle **Keep Awake Now (Manual)**, trigger **Run Check Now**, toggle **Owner-Only ("Detect Me")**, enroll/clear your face, switch between **Smart Cascade** and **Sensors-Only** mode, enable **Keep Awake While Audio Playing**, and toggle **Start at Login**.
+
+---
+
+## CLI Reference
+
+```bash
+perceptor doctor                               # Live hardware, display, SPU, camera & enrollment report
+perceptor check [--json]                       # Run 1 full pipeline check immediately
+perceptor enroll [--samples 5]                 # Enroll your face locally into Keychain (zero photos saved)
+perceptor unenroll                             # Delete enrolled face vectors from Keychain
+perceptor status                               # Show current config, enrollment & LaunchAgent status
+perceptor config [options]                     # View or update config.json
+  --owner-only on|off                          # Require enrolled owner match (default: on)
+  --camera on|off                              # Enable/disable camera fallback (off = Sensors-Only)
+  --audio-guard on|off                         # Keep awake while audio output is playing
+  --pause | --resume                           # Pause or resume monitoring
+perceptor install                              # Install & start LaunchAgent (com.shreyash.perceptor)
+perceptor uninstall                            # Stop & remove LaunchAgent
+```
+
+See [`docs/PLAN.md`](docs/PLAN.md) for the complete empirical M4 Pro hardware research notes and sensor trade-off measurements.
