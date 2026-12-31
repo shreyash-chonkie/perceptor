@@ -46,20 +46,11 @@ make test          # Run PerceptorCore unit tests
 
 ## Uninstall
 
-### Option 1: Uninstall via Finder & Terminal (Works for all installs)
+### Option 1: Uninstall from the Menu Bar (Recommended)
 
-1. Click the **Perceptor icon** in your menu bar → click **Remove from Login Items** (if enabled) → click **Quit Perceptor**.
-2. Drag **Perceptor** from `Applications` (or `~/Applications`) to Trash, or run:
-   ```bash
-   rm -rf /Applications/Perceptor.app ~/Applications/Perceptor.app ~/.local/bin/perceptor
-   rm -f ~/Library/LaunchAgents/com.shreyash.perceptor.plist
-   rm -rf "$HOME/Library/Application Support/Perceptor"
-   defaults delete com.shreyash.perceptor 2>/dev/null || true
-   ```
-3. *(Optional)* Revoke macOS camera permission:
-   ```bash
-   tccutil reset Camera com.shreyash.perceptor
-   ```
+1. Click the **Perceptor icon** in your menu bar → **Uninstall Perceptor…** → **Uninstall**.
+
+This stops Perceptor, removes Login Items, deletes your local settings and enrolled face vectors, resets camera permissions, removes the CLI symlink, and moves `Perceptor.app` to the Trash.
 
 ### Option 2: Uninstall via `curl`
 

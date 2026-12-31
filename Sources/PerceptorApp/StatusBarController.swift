@@ -34,6 +34,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     // App lifecycle
     private let startAtLoginItem = NSMenuItem(title: "Start at Login", action: #selector(toggleStartAtLogin), keyEquivalent: "")
+    private let uninstallItem = NSMenuItem(title: "Uninstall Perceptor…", action: #selector(uninstallApp), keyEquivalent: "")
     private let quitItem = NSMenuItem(title: "Quit Perceptor", action: #selector(quitApp), keyEquivalent: "")
 
     private static let nextCheckTimeFormatter: DateFormatter = {
@@ -118,6 +119,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             clearEnrollmentItem,
             cameraFallbackItem,
             startAtLoginItem,
+            uninstallItem,
             quitItem,
         ] {
             item.target = self
@@ -149,6 +151,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(cameraFallbackItem)
         menu.addItem(.separator())
         menu.addItem(startAtLoginItem)
+        menu.addItem(uninstallItem)
         menu.addItem(quitItem)
     }
 
@@ -551,6 +554,71 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             alert.addButton(withTitle: "OK")
             alert.runModal()
         }
+    }
+
+    @objc private func uninstallApp() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Uninstall Perceptor?"
+        alert.informativeText = "This will stop Perceptor, remove it from Login Items, delete your local settings and enrolled face data, and move Perceptor.app to the Trash."
+        let uninstallButton = alert.addButton(withTitle: "Uninstall")
+        uninstallButton.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        // 1. Stop engine & guarantee SPU sensors are reset to 0 Hz
+        engine.stop()
+        HardwareProbe.resetAllSPUAccelGyro()
+
+        // 2. Remove Login Item LaunchAgent
+        try? LaunchAgentManager.uninstall()
+
+        // 3. Remove local config, enrolled face vectors, and CLI symlink
+        let fm = FileManager.default
+        let appSupportDir = PerceptorConfig.defaultConfigURL.deletingLastPathComponent()
+        if fm.fileExists(atPath: appSupportDir.path) {
+            try? fm.removeItem(at: appSupportDir)
+        }
+        let cliLink = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/perceptor")
+        if fm.fileExists(atPath: cliLink.path) || (try? fm.attributesOfItem(atPath: cliLink.path)) != nil {
+            try? fm.removeItem(at: cliLink)
+        }
+
+        // 4. Move installed Perceptor.app bundle(s) to Trash
+        var appURLs: [URL] = []
+        let bundleURL = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        if bundleURL.pathExtension == "app" {
+            appURLs.append(bundleURL)
+        }
+        for candidate in [
+            URL(fileURLWithPath: "/Applications/Perceptor.app"),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Perceptor.app"),
+        ] {
+            let resolved = candidate.resolvingSymlinksInPath()
+            if fm.fileExists(atPath: resolved.path) && !appURLs.contains(resolved) {
+                appURLs.append(resolved)
+            }
+        }
+        for appURL in appURLs {
+            try? fm.trashItem(at: appURL, resultingItemURL: nil)
+        }
+
+        // 5. Clear preferences & camera TCC after AppKit finishes teardown
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.shreyash.perceptor"
+        UserDefaults.standard.removePersistentDomain(forName: bundleID)
+        UserDefaults.standard.synchronize()
+
+        let cleanup = Process()
+        cleanup.executableURL = URL(fileURLWithPath: "/bin/sh")
+        cleanup.arguments = [
+            "-c",
+            "sleep 0.5; defaults delete '\(bundleID)' 2>/dev/null || true; rm -f \"$HOME/Library/Preferences/\(bundleID).plist\" 2>/dev/null || true; tccutil reset Camera '\(bundleID)' 2>/dev/null || true"
+        ]
+        try? cleanup.run()
+
+        NSApp.terminate(nil)
     }
 
     @objc private func quitApp() {
