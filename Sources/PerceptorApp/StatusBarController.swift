@@ -433,13 +433,21 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refresh()
     }
 
+    func promptFirstRunEnrollmentIfNeeded() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard !KeychainStore.hasOwnerProfile() else { return }
+            self.enrollFace()
+        }
+    }
+
     @objc private func enrollFace() {
         guard !isEnrolling && !isCheckingNow else { return }
 
         NSApp.activate(ignoringOtherApps: true)
         let prompt = NSAlert()
         prompt.alertStyle = .informational
-        prompt.messageText = "Keep awake only when you're there"
+        prompt.messageText = "Enable Owner Only"
         prompt.informativeText = "Perceptor can keep your machine awake only when you're using it.\n\nPerceptor extracts 5 features about your face and uses them to determine if you're using your machine. All data remains local. No images are ever saved anywhere."
         prompt.addButton(withTitle: "Start Enrollment")
         prompt.addButton(withTitle: "Cancel")

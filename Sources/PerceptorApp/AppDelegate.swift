@@ -5,6 +5,7 @@ import PerceptorCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let didAutoEnableStartAtLoginKey = "com.shreyash.perceptor.didAutoEnableStartAtLogin"
+    private static let didShowFirstRunEnrollPromptKey = "com.shreyash.perceptor.didShowFirstRunEnrollPrompt"
 
     private let visionRunner = VisionRunner()
     private let engine: PerceptorEngine
@@ -53,12 +54,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
                 if let cams = self.visionRunner.queryCameras() {
+                    let finalStatus: Int
                     if cams.authorizationStatus == 0 {
                         let perm = self.visionRunner.requestCameraPermission(timeoutSeconds: 60.0)
                         self.engine.handleTopologyChange()
-                        self.statusBarController?.updateCameraAuthStatus(perm?.status)
+                        finalStatus = perm?.status ?? 0
+                        self.statusBarController?.updateCameraAuthStatus(finalStatus)
                     } else {
-                        self.statusBarController?.updateCameraAuthStatus(cams.authorizationStatus)
+                        finalStatus = cams.authorizationStatus
+                        self.statusBarController?.updateCameraAuthStatus(finalStatus)
+                    }
+
+                    // On first install, nudge the user to enroll their face once camera access is granted.
+                    if finalStatus == 3,
+                       !KeychainStore.hasOwnerProfile(),
+                       !UserDefaults.standard.bool(forKey: Self.didShowFirstRunEnrollPromptKey) {
+                        UserDefaults.standard.set(true, forKey: Self.didShowFirstRunEnrollPromptKey)
+                        self.statusBarController?.promptFirstRunEnrollmentIfNeeded()
                     }
                 }
             }
