@@ -2,12 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-v0.1.0}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/Perceptor.app"
 STAGE_DIR="$BUILD_DIR/dmg-stage"
-DMG_PATH="$BUILD_DIR/Perceptor-${VERSION}-arm64.dmg"
-ZIP_PATH="$BUILD_DIR/Perceptor-${VERSION}-arm64.zip"
+DMG_PATH="$BUILD_DIR/Perceptor-arm64.dmg"
+ZIP_PATH="$BUILD_DIR/Perceptor-arm64.zip"
 CHECKSUMS_PATH="$BUILD_DIR/SHA256SUMS.txt"
 
 "$ROOT_DIR/scripts/build-app.sh"

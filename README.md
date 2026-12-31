@@ -12,15 +12,21 @@ Requires **macOS 14+** on **Apple Silicon (M2–M4+)**.
 
 ### Option 1: Download the `.dmg` (Recommended)
 
-1. Download **`Perceptor-v0.1.0-arm64.dmg`** from the [**Latest GitHub Release**](https://github.com/shreyash-chonkie/perceptor/releases/latest).
-2. Open the `.dmg` and drag **Perceptor** into **Applications**.
+1. [**Download Perceptor for Apple Silicon (.dmg)**](https://github.com/shreyash-chonkie/perceptor/releases/latest/download/Perceptor-arm64.dmg)
+2. Open `Perceptor-arm64.dmg` and drag **Perceptor** into **Applications**.
 3. Because Perceptor is open-source and ad-hoc signed (not notarized with a paid Apple Developer ID), clear the browser download quarantine once before first launch:
    ```bash
    xattr -cr /Applications/Perceptor.app
    ```
-4. Open **Perceptor** from Applications, click **Allow** on the one-time camera prompt, and click the **eye icon** in your menu bar → **Owner Only → Enroll Face…** (takes 3 seconds; zero photos saved).
+4. Open **Perceptor** from Applications, click **Allow** on the one-time camera prompt, and click the **sun icon** in your menu bar → **Owner Only → Enroll Face…** (takes 3 seconds; zero photos saved).
 
-### Option 2: Build from Source (Fully Auditable)
+### Option 2: Install via `curl`
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shreyash-chonkie/perceptor/main/install.sh | sh
+```
+
+### Option 3: Build from Source
 
 Requires Xcode Command Line Tools (`xcode-select --install`).
 
@@ -31,8 +37,6 @@ make install
 open ~/Applications/Perceptor.app
 ```
 
-This builds and signs `Perceptor.app`, installs it to `~/Applications/Perceptor.app`, and symlinks the CLI to `~/.local/bin/perceptor`.
-
 ```bash
 perceptor doctor   # Live hardware, display, SPU, camera & enrollment report
 make test          # Run PerceptorCore unit tests
@@ -42,13 +46,9 @@ make test          # Run PerceptorCore unit tests
 
 ## Uninstall
 
-### If you built from source
-```bash
-make uninstall
-```
+### Option 1: Uninstall via Finder & Terminal (Works for all installs)
 
-### Manual uninstall (works for both `.dmg` and source installs)
-1. Click the **eye icon** in your menu bar → click **Remove from Login Items** (if enabled) → click **Quit Perceptor**.
+1. Click the **sun icon** in your menu bar → click **Remove from Login Items** (if enabled) → click **Quit Perceptor**.
 2. Drag **Perceptor** from `Applications` (or `~/Applications`) to Trash, or run:
    ```bash
    rm -rf /Applications/Perceptor.app ~/Applications/Perceptor.app ~/.local/bin/perceptor
@@ -60,6 +60,18 @@ make uninstall
    ```bash
    tccutil reset Camera com.shreyash.perceptor
    ```
+
+### Option 2: Uninstall via `curl`
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shreyash-chonkie/perceptor/main/scripts/uninstall.sh | sh
+```
+
+### Option 3: If You Built from Source
+
+```bash
+make uninstall
+```
 
 ---
 
@@ -96,13 +108,13 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 
 ## Menu Bar Controls
 
-`Perceptor.app` runs as a pure menu bar utility (`LSUIElement = true`, no Dock icon) with SF Symbol status indicators:
+`Perceptor.app` runs as a pure menu bar utility (`LSUIElement = true`, no Dock icon) with calm SF Symbol status indicators:
 
-- `eye` — Running (monitoring)
-- `eye.fill` — Running (actively keeping display awake)
-- `eye.slash` — Inactive (paused)
+- `sun.max` — Running (monitoring)
+- `sun.max.fill` — Running (actively keeping display awake)
+- `moon` — Inactive (paused)
 - `moon.zzz` — Inactive (macOS Display Sleep is set to Never — zero checks scheduled)
-- `eye.trianglebadge.exclamationmark` — Inactive (no wired camera in clamshell, camera permission needed, or face enrollment needed)
+- `exclamationmark.triangle` — Inactive (no wired camera in clamshell, camera permission needed, or face enrollment needed)
 
 From the menu bar dropdown you can see `Perceptor is Running` / `Perceptor is Inactive`, the last check result, and the next scheduled check time, plus **Pause/Resume Perceptor**, **Keep Awake** (`Keep Awake` / `While Audio is Playing`), **Run Perceptor Now**, **Owner Only** (`Enable Owner Only`, `Enroll/Re-enroll Face…`, `Clear Enrolled Face`), **Camera Fallback**, and **Start at Login** / **Remove from Login Items**.
 

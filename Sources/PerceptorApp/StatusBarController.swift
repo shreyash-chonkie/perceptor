@@ -234,19 +234,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let accessibilityLabel: String
         switch state {
         case .monitoring:
-            symbolName = "eye"
+            symbolName = "sun.max"
             accessibilityLabel = "Perceptor is Running"
         case .holdingAwake:
-            symbolName = "eye.fill"
+            symbolName = "sun.max.fill"
             accessibilityLabel = "Perceptor is Running"
         case .paused:
-            symbolName = "eye.slash"
+            symbolName = "moon"
             accessibilityLabel = "Perceptor is Inactive"
         case .dormantNeverSleep:
             symbolName = "moon.zzz"
             accessibilityLabel = "Perceptor is Inactive"
         case .noCameraClamshell, .needsPermission, .needsEnrollment:
-            symbolName = "eye.trianglebadge.exclamationmark"
+            symbolName = "exclamationmark.triangle"
             accessibilityLabel = "Perceptor is Inactive"
         }
 

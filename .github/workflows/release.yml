@@ -23,9 +23,7 @@ jobs:
         run: make test
 
       - name: Build DMG & ZIP artifacts
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: ./scripts/build-dmg.sh "$TAG"
+        run: ./scripts/build-dmg.sh
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -33,6 +31,6 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
           files: |
-            build/Perceptor-*.dmg
-            build/Perceptor-*.zip
+            build/Perceptor-arm64.dmg
+            build/Perceptor-arm64.zip
             build/SHA256SUMS.txt

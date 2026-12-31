@@ -80,11 +80,14 @@ APP_BUNDLE="$ROOT_DIR/build/Perceptor.app"
 
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Helpers"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Helpers" "$APP_BUNDLE/Contents/Resources"
 
 cp "$BIN_DIR/PerceptorApp" "$APP_BUNDLE/Contents/MacOS/Perceptor"
 cp "$BIN_DIR/perceptor" "$APP_BUNDLE/Contents/Helpers/perceptor-cli"
 cp "$BIN_DIR/perceptor-vision" "$APP_BUNDLE/Contents/Helpers/perceptor-vision"
+if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
+    cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
 
 # On case-sensitive filesystems, also place a distinct Contents/MacOS/perceptor binary.
 # On default macOS case-insensitive APFS, Contents/MacOS/Perceptor and Contents/MacOS/perceptor
@@ -110,6 +113,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
     <string>Perceptor</string>
     <key>CFBundleExecutable</key>
     <string>Perceptor</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.shreyash.perceptor</string>
     <key>CFBundleInfoDictionaryVersion</key>
