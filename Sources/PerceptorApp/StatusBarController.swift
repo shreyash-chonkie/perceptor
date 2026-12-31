@@ -440,7 +440,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let prompt = NSAlert()
         prompt.alertStyle = .informational
         prompt.messageText = "Keep awake only when you're there"
-        prompt.informativeText = "Perceptor can record your face and keep your machine awake only when you're using it.\n\nPerceptor extracts 5 features about your face and uses them to determine if you're using your machine. All data remains local. No images are ever saved anywhere."
+        prompt.informativeText = "Perceptor can keep your machine awake only when you're using it.\n\nPerceptor extracts 5 features about your face and uses them to determine if you're using your machine. All data remains local. No images are ever saved anywhere."
         prompt.addButton(withTitle: "Start Enrollment")
         prompt.addButton(withTitle: "Cancel")
 
