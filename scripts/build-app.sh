@@ -144,7 +144,11 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 echo "==> Built & signed: $APP_BUNDLE"
 
 if [[ "$INSTALL" == "true" ]]; then
-    DEST_DIR="$HOME/Applications"
+    if [[ -w "/Applications" ]]; then
+        DEST_DIR="/Applications"
+    else
+        DEST_DIR="$HOME/Applications"
+    fi
     DEST_APP="$DEST_DIR/Perceptor.app"
     CLI_LINK_DIR="$HOME/.local/bin"
     CLI_LINK="$CLI_LINK_DIR/perceptor"
@@ -153,6 +157,11 @@ if [[ "$INSTALL" == "true" ]]; then
     rm -rf "$DEST_APP"
     cp -R "$APP_BUNDLE" "$DEST_APP"
     ln -sf "$DEST_APP/Contents/MacOS/perceptor" "$CLI_LINK"
+
+    # Remove any older duplicate in ~/Applications if we installed to /Applications
+    if [[ "$DEST_DIR" == "/Applications" && -d "$HOME/Applications/Perceptor.app" ]]; then
+        rm -rf "$HOME/Applications/Perceptor.app"
+    fi
 
     # Remove any legacy Keychain item from earlier builds so SecurityAgent never prompts
     security delete-generic-password -s "com.shreyash.perceptor.owner" >/dev/null 2>&1 || true

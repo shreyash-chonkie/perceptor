@@ -36,6 +36,10 @@ rm -rf "$DEST_APP"
 mv "$TMP_DIR/unpacked/Perceptor.app" "$DEST_APP"
 xattr -cr "$DEST_APP" 2>/dev/null || true
 
+if [[ "$INSTALL_DIR" == "/Applications" && -d "$HOME/Applications/Perceptor.app" ]]; then
+  rm -rf "$HOME/Applications/Perceptor.app"
+fi
+
 mkdir -p "$CLI_DIR"
 ln -sf "$DEST_APP/Contents/MacOS/perceptor" "$CLI_LINK"
 

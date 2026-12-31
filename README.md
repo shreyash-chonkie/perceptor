@@ -34,7 +34,7 @@ Requires Xcode Command Line Tools (`xcode-select --install`).
 git clone https://github.com/shreyash-chonkie/perceptor.git
 cd perceptor
 make install
-open ~/Applications/Perceptor.app
+open /Applications/Perceptor.app
 ```
 
 ```bash
