@@ -6,12 +6,45 @@ Perceptor keeps your Mac's display awake while you are reading or looking at the
 
 ---
 
+## Get Started
+
+Requires **macOS 14+** on **Apple Silicon (M2–M4+)** and **Xcode Command Line Tools** (`xcode-select --install`).
+
+### 1. Download & Install
+
+```bash
+git clone git@github.com:shreyash-chonkie/perceptor.git
+cd perceptor
+make install
+```
+
+This builds and signs `Perceptor.app`, installs it to `~/Applications/Perceptor.app`, and symlinks the CLI to `~/.local/bin/perceptor`.
+
+### 2. Launch & Enroll Your Face
+
+```bash
+open ~/Applications/Perceptor.app
+```
+
+1. Click **Allow** on the one-time macOS camera permission prompt on launch (or run `perceptor setup`).
+2. Click the **eye icon** in your menu bar → **Owner Only → Enroll Face…** (3-second local enrollment; zero photos saved).
+3. *(Optional)* Click **Start at Login** in the menu bar to run Perceptor automatically after reboots.
+
+### Quick Checks & Tests
+
+```bash
+perceptor doctor   # Live hardware, display, SPU, camera & enrollment report
+make test          # Run PerceptorCore unit tests
+```
+
+---
+
 ## How the Smart Cascade Works
 
 While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a single idle-gated timer (**~0.0% CPU, zero wakeups, camera OFF**). It wakes up only seconds before macOS would dim the display (`displaysleep - 15s`, e.g., at `165s` on a 3-minute display sleep timer) and runs a tiered cascade:
 
 1. **Stage 0 — Zero-Cost Pre-Checks (<0.2 ms)**:
-   - Skips immediately if the screen is locked/off-console, displays are already asleep, or another app holds a `PreventUserIdleDisplaySleep` assertion (video playback, calls, `caffeinate`).
+   - Skips immediately if the screen is locked/off-console, displays are already asleep, macOS Display Sleep is set to Never, or another app holds a `PreventUserIdleDisplaySleep` assertion (video playback, calls, `caffeinate`).
 2. **Stage 1 — Non-Camera Sensors (Laptop Mode Only, Zero LEDs)**:
    - **Trackpad Multitouch** (`MultitouchSupport`): detects a resting palm or finger that doesn't reset macOS's HID timer.
    - **SPU Accelerometer** (1.5s burst at 100 Hz on Apple Silicon M2–M4+): detects subtle lap sway or desk touch, then immediately writes `ReportInterval = 0` so the SPU returns to `0.0 Hz` with zero power leak.
@@ -19,7 +52,7 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 3. **Stage 2 — Ephemeral Single-Frame Vision Helper (`perceptor-vision`)**:
    - Invoked only when you are completely motionless right before display sleep.
    - **Deterministic Physical Camera Routing**: prefers the built-in FaceTime camera in Laptop Mode and your wired USB webcam in Clamshell Mode. Strictly excludes Continuity Camera (`'othr'`, iPhone/iPad) and Desk View, and skips if the camera is already in use.
-   - Captures **one** `640×480` frame (~440–600 ms camera-on), immediately calls `stopRunning()`, evaluates face pose/gaze (yaw, pitch, eye aspect ratio, pupil position, chin-down ratio) plus optional local **Owner-Only ("Detect Me")** matching on the Apple Neural Engine, zeroes every plane of the `CVPixelBuffer` in RAM, and exits immediately.
+   - Captures **one** `640×480` frame (~440–600 ms camera-on; with a 300 ms blink-safe retry if eyes are the only failing gate), immediately calls `stopRunning()`, evaluates face pose/gaze (yaw, pitch, eye aspect ratio, pupil position, chin-down ratio) plus optional local **Owner Only** matching on the Apple Neural Engine, zeroes every plane of the `CVPixelBuffer` in RAM, and exits immediately.
    - If you are looking at the screen, Perceptor calls `IOPMAssertionDeclareUserActivity` to cleanly reset macOS's native display timer without holding a sticky assertion. Otherwise, macOS dims and locks right on schedule.
 
 ---
@@ -37,46 +70,17 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 
 ---
 
-## Build & Install
-
-Requires macOS 14+ on Apple Silicon and Xcode Command Line Tools (`swift`).
-
-```bash
-# Build and sign build/Perceptor.app (auto-selects matching macOS SDK)
-make app
-
-# Run live hardware, SPU, display & camera diagnostics
-make doctor
-
-# Launch the menu bar app
-open build/Perceptor.app
-
-# (Optional) Install to ~/Applications/Perceptor.app and symlink ~/.local/bin/perceptor
-make install
-
-# Enroll your face locally for Owner-Only ("Detect Me") mode (default ON)
-./build/Perceptor.app/Contents/MacOS/perceptor enroll
-```
-
-You can also run unit tests at any time:
-
-```bash
-make test
-```
-
----
-
 ## Menu Bar Controls
 
 `Perceptor.app` runs as a pure menu bar utility (`LSUIElement = true`, no Dock icon) with SF Symbol status indicators:
 
-- `eye` — Monitoring (idle-gated, sleeping until right before display dim)
-- `eye.fill` — Actively keeping display awake
-- `eye.slash` — Paused
-- `moon.zzz` — Dormant (macOS Display Sleep is set to Never — zero checks scheduled)
-- `eye.trianglebadge.exclamationmark` — Action needed (no wired camera in clamshell, camera permission needed, or face enrollment needed)
+- `eye` — Running (monitoring)
+- `eye.fill` — Running (actively keeping display awake)
+- `eye.slash` — Inactive (paused)
+- `moon.zzz` — Inactive (macOS Display Sleep is set to Never — zero checks scheduled)
+- `eye.trianglebadge.exclamationmark` — Inactive (no wired camera in clamshell, camera permission needed, or face enrollment needed)
 
-From the menu bar dropdown you can pause/resume monitoring, toggle **Keep Awake Now (Manual)**, trigger **Run Check Now**, toggle **Owner-Only ("Detect Me")**, enroll/clear your face, switch between **Smart Cascade** and **Sensors-Only** mode, enable **Keep Awake While Audio Playing**, and toggle **Start at Login**.
+From the menu bar dropdown you can see `Perceptor is Running` / `Perceptor is Inactive`, the last check result, and the next scheduled check time, plus **Pause/Resume Perceptor**, **Keep Awake** (`Keep Awake` / `While Audio is Playing`), **Run Perceptor Now**, **Owner Only** (`Enable Owner Only`, `Enroll/Re-enroll Face…`, `Clear Enrolled Face`), **Camera Fallback**, and **Start at Login** / **Remove from Login Items**.
 
 ---
 
