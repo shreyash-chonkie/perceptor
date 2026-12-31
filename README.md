@@ -8,34 +8,58 @@ Perceptor keeps your Mac's display awake while you are reading or looking at the
 
 ## Get Started
 
-Requires **macOS 14+** on **Apple Silicon (M2–M4+)** and **Xcode Command Line Tools** (`xcode-select --install`).
+Requires **macOS 14+** on **Apple Silicon (M2–M4+)**.
 
-### 1. Download & Install
+### Option 1: Download the `.dmg` (Recommended)
+
+1. Download **`Perceptor-v0.1.0-arm64.dmg`** from the [**Latest GitHub Release**](https://github.com/shreyash-chonkie/perceptor/releases/latest).
+2. Open the `.dmg` and drag **Perceptor** into **Applications**.
+3. Because Perceptor is open-source and ad-hoc signed (not notarized with a paid Apple Developer ID), clear the browser download quarantine once before first launch:
+   ```bash
+   xattr -cr /Applications/Perceptor.app
+   ```
+4. Open **Perceptor** from Applications, click **Allow** on the one-time camera prompt, and click the **eye icon** in your menu bar → **Owner Only → Enroll Face…** (takes 3 seconds; zero photos saved).
+
+### Option 2: Build from Source (Fully Auditable)
+
+Requires Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-git clone git@github.com:shreyash-chonkie/perceptor.git
+git clone https://github.com/shreyash-chonkie/perceptor.git
 cd perceptor
 make install
-```
-
-This builds and signs `Perceptor.app`, installs it to `~/Applications/Perceptor.app`, and symlinks the CLI to `~/.local/bin/perceptor`.
-
-### 2. Launch & Enroll Your Face
-
-```bash
 open ~/Applications/Perceptor.app
 ```
 
-1. Click **Allow** on the one-time macOS camera permission prompt on launch (or run `perceptor setup`).
-2. Click the **eye icon** in your menu bar → **Owner Only → Enroll Face…** (3-second local enrollment; zero photos saved).
-3. *(Optional)* Click **Start at Login** in the menu bar to run Perceptor automatically after reboots.
-
-### Quick Checks & Tests
+This builds and signs `Perceptor.app`, installs it to `~/Applications/Perceptor.app`, and symlinks the CLI to `~/.local/bin/perceptor`.
 
 ```bash
 perceptor doctor   # Live hardware, display, SPU, camera & enrollment report
 make test          # Run PerceptorCore unit tests
 ```
+
+---
+
+## Uninstall
+
+### If you built from source
+```bash
+make uninstall
+```
+
+### Manual uninstall (works for both `.dmg` and source installs)
+1. Click the **eye icon** in your menu bar → click **Remove from Login Items** (if enabled) → click **Quit Perceptor**.
+2. Drag **Perceptor** from `Applications` (or `~/Applications`) to Trash, or run:
+   ```bash
+   rm -rf /Applications/Perceptor.app ~/Applications/Perceptor.app ~/.local/bin/perceptor
+   rm -f ~/Library/LaunchAgents/com.shreyash.perceptor.plist
+   rm -rf "$HOME/Library/Application Support/Perceptor"
+   defaults delete com.shreyash.perceptor 2>/dev/null || true
+   ```
+3. *(Optional)* Revoke macOS camera permission:
+   ```bash
+   tccutil reset Camera com.shreyash.perceptor
+   ```
 
 ---
 

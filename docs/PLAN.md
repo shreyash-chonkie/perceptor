@@ -68,7 +68,7 @@ We ran live non-intrusive experiments directly on this MacBook Pro (currently in
 - **Smart Dormancy**: Check `IOPMCopyAssertionsStatus` (`PreventUserIdleDisplaySleep > 0`) and `CGSessionCopyCurrentDictionary` (`CGSSessionScreenIsLocked`, `kCGSSessionOnConsoleKey`) so Perceptor never runs during video playback, calls, caffeinate, or lock screen.
 
 ### Deterministic Camera Routing (Clamshell + Laptop + Continuity Camera Safe)
-Empirical probing caught a major macOS 26 gotcha: `AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera])` returns **0 devices** — `Shreyash's iPhone Camera` actually registers under `.external` with `transportType == 'othr'`, and `iPhone Desk View` even reports `isContinuityCamera == false`!
+Empirical probing caught a major macOS 26 gotcha: `AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera])` returns **0 devices** — `iPhone Continuity Camera` actually registers under `.external` with `transportType == 'othr'`, and `iPhone Desk View` even reports `isContinuityCamera == false`!
 
 **Deterministic Selection Rule:**
 1. Query `[.builtInWideAngleCamera, .external]` (excludes `.deskViewCamera`).
