@@ -208,21 +208,30 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         runNowItem.title = isCheckingNow ? "Running…" : "Run Perceptor Now"
         runNowItem.isEnabled = !isCheckingNow && !isEnrolling
 
-        // Owner Only submenu (only show/enable applicable options)
+        // Owner Only: single direct "Enable Owner Only" item when unenrolled; submenu when enrolled
         let enrolled = status.ownerEnrolled || KeychainStore.hasOwnerProfile()
-        ownerOnlyMenuItem.state = (enrolled && status.ownerOnlyEnabled) ? .on : .off
-        ownerOnlyToggleItem.state = (enrolled && status.ownerOnlyEnabled) ? .on : .off
-        ownerOnlyToggleItem.isEnabled = enrolled && !isEnrolling
+        if enrolled {
+            ownerOnlyMenuItem.title = "Owner Only"
+            ownerOnlyMenuItem.submenu = ownerOnlySubmenu
+            ownerOnlyMenuItem.action = nil
+            ownerOnlyMenuItem.target = nil
+            ownerOnlyMenuItem.isEnabled = true
+            ownerOnlyMenuItem.state = status.ownerOnlyEnabled ? .on : .off
 
-        if isEnrolling {
-            enrollItem.title = "Enrolling Face…"
+            ownerOnlyToggleItem.state = status.ownerOnlyEnabled ? .on : .off
+            ownerOnlyToggleItem.isEnabled = !isEnrolling
+            enrollItem.title = isEnrolling ? "Enrolling Face…" : "Re-enroll Face…"
+            enrollItem.isEnabled = !isEnrolling && !isCheckingNow
+            clearEnrollmentItem.isHidden = false
+            clearEnrollmentItem.isEnabled = !isEnrolling
         } else {
-            enrollItem.title = enrolled ? "Re-enroll Face…" : "Enroll Face…"
+            ownerOnlyMenuItem.title = isEnrolling ? "Enrolling Face…" : "Enable Owner Only"
+            ownerOnlyMenuItem.submenu = nil
+            ownerOnlyMenuItem.target = self
+            ownerOnlyMenuItem.action = #selector(enrollFace)
+            ownerOnlyMenuItem.isEnabled = !isEnrolling && !isCheckingNow
+            ownerOnlyMenuItem.state = .off
         }
-        enrollItem.isEnabled = !isEnrolling && !isCheckingNow
-
-        clearEnrollmentItem.isHidden = !enrolled
-        clearEnrollmentItem.isEnabled = enrolled && !isEnrolling
 
         // Camera Fallback
         cameraFallbackItem.state = status.cameraFallbackEnabled ? .on : .off
@@ -407,8 +416,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let prompt = NSAlert()
         prompt.alertStyle = .informational
-        prompt.messageText = "Enroll Your Face (100% Local)"
-        prompt.informativeText = "Look naturally at your screen for 3 seconds — zero photos are saved.\n\nPerceptor extracts 5 anonymous Vision feature vectors in RAM and stores them strictly locally in ~/Library/Application Support/Perceptor/owner-profile.json (0600 permissions, zero network, zero iCloud)."
+        prompt.messageText = "Keep awake only when you're there"
+        prompt.informativeText = "Perceptor can record your face and keep your machine awake only when you're using it.\n\nPerceptor extracts 5 features about your face and uses them to determine if you're using your machine. All data remains local. No images are ever saved anywhere."
         prompt.addButton(withTitle: "Start Enrollment")
         prompt.addButton(withTitle: "Cancel")
 
