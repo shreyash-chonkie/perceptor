@@ -18,7 +18,7 @@ Requires **macOS 14+** on **Apple Silicon (M2–M4+)**.
    ```bash
    xattr -cr /Applications/Perceptor.app
    ```
-4. Open **Perceptor** from Applications, click **Allow** on the one-time camera prompt, and click the **sun icon** in your menu bar → **Owner Only → Enroll Face…** (takes 3 seconds; zero photos saved).
+4. Open **Perceptor** from Applications, click **Allow** on the one-time camera prompt, and click the **Perceptor icon** in your menu bar → **Owner Only → Enroll Face…** (takes 3 seconds; zero photos saved).
 
 ### Option 2: Install via `curl`
 
@@ -48,7 +48,7 @@ make test          # Run PerceptorCore unit tests
 
 ### Option 1: Uninstall via Finder & Terminal (Works for all installs)
 
-1. Click the **sun icon** in your menu bar → click **Remove from Login Items** (if enabled) → click **Quit Perceptor**.
+1. Click the **Perceptor icon** in your menu bar → click **Remove from Login Items** (if enabled) → click **Quit Perceptor**.
 2. Drag **Perceptor** from `Applications` (or `~/Applications`) to Trash, or run:
    ```bash
    rm -rf /Applications/Perceptor.app ~/Applications/Perceptor.app ~/.local/bin/perceptor
@@ -108,13 +108,12 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 
 ## Menu Bar Controls
 
-`Perceptor.app` runs as a pure menu bar utility (`LSUIElement = true`, no Dock icon) with calm SF Symbol status indicators:
+`Perceptor.app` runs as a pure menu bar utility (`LSUIElement = true`, no Dock icon) using the Perceptor rising-dome & display-bar icon:
 
-- `sun.max` — Running (monitoring)
-- `sun.max.fill` — Running (actively keeping display awake)
-- `moon` — Inactive (paused)
-- `moon.zzz` — Inactive (macOS Display Sleep is set to Never — zero checks scheduled)
-- `exclamationmark.triangle` — Inactive (no wired camera in clamshell, camera permission needed, or face enrollment needed)
+- **Solid dome + outlined bar** — Running (monitoring)
+- **Solid dome + solid bar** — Running (actively keeping display awake)
+- **Outlined dome + outlined bar** — Inactive (paused or macOS Display Sleep set to Never)
+- **Outlined icon + dot** — Inactive (no wired camera in clamshell, camera permission needed, or face enrollment needed)
 
 From the menu bar dropdown you can see `Perceptor is Running` / `Perceptor is Inactive`, the last check result, and the next scheduled check time, plus **Pause/Resume Perceptor**, **Keep Awake** (`Keep Awake` / `While Audio is Playing`), **Run Perceptor Now**, **Owner Only** (`Enable Owner Only`, `Enroll/Re-enroll Face…`, `Clear Enrolled Face`), **Camera Fallback**, and **Start at Login** / **Remove from Login Items**.
 

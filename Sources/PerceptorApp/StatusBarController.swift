@@ -230,35 +230,83 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func updateStatusIcon(for state: EngineState) {
-        let symbolName: String
         let accessibilityLabel: String
         switch state {
-        case .monitoring:
-            symbolName = "sun.max"
+        case .monitoring, .holdingAwake:
             accessibilityLabel = "Perceptor is Running"
-        case .holdingAwake:
-            symbolName = "sun.max.fill"
-            accessibilityLabel = "Perceptor is Running"
-        case .paused:
-            symbolName = "moon"
-            accessibilityLabel = "Perceptor is Inactive"
-        case .dormantNeverSleep:
-            symbolName = "moon.zzz"
-            accessibilityLabel = "Perceptor is Inactive"
-        case .noCameraClamshell, .needsPermission, .needsEnrollment:
-            symbolName = "exclamationmark.triangle"
+        case .paused, .dormantNeverSleep, .noCameraClamshell, .needsPermission, .needsEnrollment:
             accessibilityLabel = "Perceptor is Inactive"
         }
 
         guard let button = statusItem.button else { return }
-        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel) {
-            image.isTemplate = true
-            button.image = image
-            button.title = ""
-        } else {
-            button.title = "P"
-        }
+        let image = makePerceptorMenuIcon(for: state)
+        image.accessibilityDescription = accessibilityLabel
+        button.image = image
+        button.title = ""
         button.toolTip = accessibilityLabel
+    }
+
+    /// Draws the Perceptor icon (rising dome over rounded display bar) as a crisp 18x18 template image
+    /// matching AppIcon.icns so it renders sharply at all Retina scales in Light & Dark menu bars.
+    private func makePerceptorMenuIcon(for state: EngineState) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let strokeWidth: CGFloat = 1.35
+
+            // Upper dome (half-circle hovering above the display bar)
+            let domeCenter = NSPoint(x: 9.0, y: 8.9)
+            let domeRadius: CGFloat = 4.65
+            let domePath = NSBezierPath()
+            domePath.appendArc(
+                withCenter: domeCenter,
+                radius: domeRadius,
+                startAngle: 0,
+                endAngle: 180,
+                clockwise: false
+            )
+            domePath.close()
+            domePath.lineWidth = strokeWidth
+            domePath.lineJoinStyle = .round
+
+            // Lower rounded-pill display plane
+            let barRect = NSRect(x: 1.8, y: 3.6, width: 14.4, height: 3.5)
+            let barPath = NSBezierPath(roundedRect: barRect, xRadius: 1.75, yRadius: 1.75)
+            barPath.lineWidth = strokeWidth
+
+            switch state {
+            case .monitoring:
+                // Mirrors AppIcon.icns: solid luminous dome + crisp outlined frosted bar
+                NSColor.black.setFill()
+                domePath.fill()
+                NSColor.black.setStroke()
+                barPath.stroke()
+
+            case .holdingAwake:
+                // Lit up: both dome and display bar filled
+                NSColor.black.setFill()
+                domePath.fill()
+                barPath.fill()
+
+            case .paused, .dormantNeverSleep:
+                // Resting / inactive: clean outlined dome + bar
+                NSColor.black.withAlphaComponent(0.65).setStroke()
+                domePath.stroke()
+                barPath.stroke()
+
+            case .noCameraClamshell, .needsPermission, .needsEnrollment:
+                // Outlined Perceptor icon + small attention dot in top-right
+                NSColor.black.setStroke()
+                domePath.stroke()
+                barPath.stroke()
+                let dotRect = NSRect(x: 13.4, y: 12.6, width: 3.2, height: 3.2)
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: dotRect).fill()
+            }
+
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     private func simpleCheckResult(_ status: EngineStatus) -> String {
