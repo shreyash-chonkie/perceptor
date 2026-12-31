@@ -3,24 +3,45 @@ import Foundation
 import PerceptorCore
 
 final class StatusBarController: NSObject, NSMenuDelegate {
+    private static let suppressKeepAwakeAlertKey = "com.shreyash.perceptor.suppressKeepAwakeAlert"
+
     private let engine: PerceptorEngine
     private let visionRunner: VisionRunner
     private let statusItem: NSStatusItem
     private let menu: NSMenu
 
-    private let statusLineItem = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
-    private let detailLineItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    // Header items
+    private let statusLineItem = NSMenuItem(title: "Perceptor is Running", action: nil, keyEquivalent: "")
+    private let lastCheckLineItem = NSMenuItem(title: "Last check: None", action: nil, keyEquivalent: "")
+    private let nextCheckLineItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let grantCameraAccessItem = NSMenuItem(title: "Grant Camera Access…", action: #selector(grantCameraAccess), keyEquivalent: "")
-    private let pauseItem = NSMenuItem(title: "Pause Monitoring", action: #selector(togglePause), keyEquivalent: "")
-    private let manualKeepAwakeItem = NSMenuItem(title: "Keep Awake Now (Manual)", action: #selector(toggleManualKeepAwake), keyEquivalent: "")
-    private let runCheckNowItem = NSMenuItem(title: "Run Check Now", action: #selector(runCheckNow), keyEquivalent: "")
-    private let ownerOnlyItem = NSMenuItem(title: "Owner-Only (\"Detect Me\")", action: #selector(toggleOwnerOnly), keyEquivalent: "")
-    private let enrollItem = NSMenuItem(title: "Enroll My Face…", action: #selector(enrollFace), keyEquivalent: "")
+
+    // Primary actions
+    private let pauseItem = NSMenuItem(title: "Pause Perceptor", action: #selector(togglePause), keyEquivalent: "")
+    private let keepAwakeMenuItem = NSMenuItem(title: "Keep Awake", action: nil, keyEquivalent: "")
+    private let keepAwakeSubmenu = NSMenu(title: "Keep Awake")
+    private let keepAwakeManualItem = NSMenuItem(title: "Keep Awake", action: #selector(toggleManualKeepAwake), keyEquivalent: "")
+    private let keepAwakeAudioItem = NSMenuItem(title: "While Audio is Playing", action: #selector(toggleAudioGuard), keyEquivalent: "")
+    private let runNowItem = NSMenuItem(title: "Run Perceptor Now", action: #selector(runCheckNow), keyEquivalent: "")
+
+    // Detection options
+    private let ownerOnlyMenuItem = NSMenuItem(title: "Owner Only", action: nil, keyEquivalent: "")
+    private let ownerOnlySubmenu = NSMenu(title: "Owner Only")
+    private let ownerOnlyToggleItem = NSMenuItem(title: "Enable Owner Only", action: #selector(toggleOwnerOnly), keyEquivalent: "")
+    private let enrollItem = NSMenuItem(title: "Enroll Face…", action: #selector(enrollFace), keyEquivalent: "")
     private let clearEnrollmentItem = NSMenuItem(title: "Clear Enrolled Face", action: #selector(clearEnrollment), keyEquivalent: "")
-    private let cameraFallbackItem = NSMenuItem(title: "Camera Fallback (Smart Cascade)", action: #selector(toggleCameraFallback), keyEquivalent: "")
-    private let audioGuardItem = NSMenuItem(title: "Keep Awake While Audio Playing", action: #selector(toggleAudioGuard), keyEquivalent: "")
+    private let cameraFallbackItem = NSMenuItem(title: "Camera Fallback", action: #selector(toggleCameraFallback), keyEquivalent: "")
+
+    // App lifecycle
     private let startAtLoginItem = NSMenuItem(title: "Start at Login", action: #selector(toggleStartAtLogin), keyEquivalent: "")
-    private let quitItem = NSMenuItem(title: "Quit Perceptor", action: #selector(quitApp), keyEquivalent: "q")
+    private let quitItem = NSMenuItem(title: "Quit Perceptor", action: #selector(quitApp), keyEquivalent: "")
+
+    private static let nextCheckTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
 
     private var isCheckingNow = false
     private var isEnrolling = false
@@ -78,40 +99,54 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func setupMenu() {
         menu.delegate = self
         menu.autoenablesItems = false
+        keepAwakeSubmenu.autoenablesItems = false
+        ownerOnlySubmenu.autoenablesItems = false
 
         statusLineItem.isEnabled = false
-        detailLineItem.isEnabled = false
+        lastCheckLineItem.isEnabled = false
+        nextCheckLineItem.isEnabled = false
         grantCameraAccessItem.isHidden = true
 
         for item in [
             grantCameraAccessItem,
             pauseItem,
-            manualKeepAwakeItem,
-            runCheckNowItem,
-            ownerOnlyItem,
+            keepAwakeManualItem,
+            keepAwakeAudioItem,
+            runNowItem,
+            ownerOnlyToggleItem,
             enrollItem,
             clearEnrollmentItem,
             cameraFallbackItem,
-            audioGuardItem,
             startAtLoginItem,
             quitItem,
         ] {
             item.target = self
         }
 
+        // Keep Awake submenu
+        keepAwakeSubmenu.addItem(keepAwakeManualItem)
+        keepAwakeSubmenu.addItem(keepAwakeAudioItem)
+        keepAwakeMenuItem.submenu = keepAwakeSubmenu
+
+        // Owner Only submenu
+        ownerOnlySubmenu.addItem(ownerOnlyToggleItem)
+        ownerOnlySubmenu.addItem(.separator())
+        ownerOnlySubmenu.addItem(enrollItem)
+        ownerOnlySubmenu.addItem(clearEnrollmentItem)
+        ownerOnlyMenuItem.submenu = ownerOnlySubmenu
+
+        // Main menu
         menu.addItem(statusLineItem)
-        menu.addItem(detailLineItem)
+        menu.addItem(lastCheckLineItem)
+        menu.addItem(nextCheckLineItem)
         menu.addItem(grantCameraAccessItem)
         menu.addItem(.separator())
         menu.addItem(pauseItem)
-        menu.addItem(manualKeepAwakeItem)
-        menu.addItem(runCheckNowItem)
+        menu.addItem(keepAwakeMenuItem)
+        menu.addItem(runNowItem)
         menu.addItem(.separator())
-        menu.addItem(ownerOnlyItem)
-        menu.addItem(enrollItem)
-        menu.addItem(clearEnrollmentItem)
+        menu.addItem(ownerOnlyMenuItem)
         menu.addItem(cameraFallbackItem)
-        menu.addItem(audioGuardItem)
         menu.addItem(.separator())
         menu.addItem(startAtLoginItem)
         menu.addItem(quitItem)
@@ -129,9 +164,24 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func render(status: EngineStatus) {
         updateStatusIcon(for: status.state)
 
-        statusLineItem.title = formatStatusHeadline(status)
-        detailLineItem.title = formatDetailLine(status)
+        // 1. Running / Inactive headline
+        let isRunning = (status.state == .monitoring || status.state == .holdingAwake)
+        statusLineItem.title = isRunning ? "Perceptor is Running" : "Perceptor is Inactive"
 
+        // 2. Simple Last Check line (no parentheses)
+        lastCheckLineItem.title = "Last check: \(simpleCheckResult(status))"
+
+        // 3. Next check at <clock time>
+        if let next = status.nextCheckInSeconds, next > 0, !status.paused, status.state != .dormantNeverSleep {
+            let nextDate = Date().addingTimeInterval(next)
+            let timeText = Self.nextCheckTimeFormatter.string(from: nextDate)
+            nextCheckLineItem.title = "Next check at \(timeText)"
+            nextCheckLineItem.isHidden = false
+        } else {
+            nextCheckLineItem.isHidden = true
+        }
+
+        // Camera access action (only shown when needed)
         let needsCameraAuth: Bool
         if let auth = cameraAuthStatus {
             needsCameraAuth = (auth != 3) && (status.cameraFallbackEnabled || status.state == .needsPermission)
@@ -142,23 +192,41 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         grantCameraAccessItem.title = isRequestingPermission ? "Requesting Camera Access…" : "Grant Camera Access…"
         grantCameraAccessItem.isEnabled = !isRequestingPermission
 
-        pauseItem.title = status.paused ? "Resume Monitoring" : "Pause Monitoring"
-        manualKeepAwakeItem.state = status.manualKeepAwake ? .on : .off
+        // Pause / Resume
+        pauseItem.title = status.paused ? "Resume Perceptor" : "Pause Perceptor"
 
-        runCheckNowItem.title = isCheckingNow ? "Running Check…" : "Run Check Now"
-        runCheckNowItem.isEnabled = !isCheckingNow && !isEnrolling
+        // Keep Awake submenu
+        let audioGuardOn = engine.config.keepAwakeWhileAudioPlaying
+        keepAwakeManualItem.state = status.manualKeepAwake ? .on : .off
+        keepAwakeAudioItem.state = audioGuardOn ? .on : .off
+        keepAwakeMenuItem.state = (status.manualKeepAwake || audioGuardOn) ? .on : .off
 
-        ownerOnlyItem.state = status.ownerOnlyEnabled ? .on : .off
+        // Run Perceptor Now
+        runNowItem.title = isCheckingNow ? "Running…" : "Run Perceptor Now"
+        runNowItem.isEnabled = !isCheckingNow && !isEnrolling
 
-        enrollItem.title = isEnrolling ? "Enrolling Face…" : "Enroll My Face…"
+        // Owner Only submenu (only show/enable applicable options)
+        let enrolled = status.ownerEnrolled || KeychainStore.hasOwnerProfile()
+        ownerOnlyMenuItem.state = (enrolled && status.ownerOnlyEnabled) ? .on : .off
+        ownerOnlyToggleItem.state = (enrolled && status.ownerOnlyEnabled) ? .on : .off
+        ownerOnlyToggleItem.isEnabled = enrolled && !isEnrolling
+
+        if isEnrolling {
+            enrollItem.title = "Enrolling Face…"
+        } else {
+            enrollItem.title = enrolled ? "Re-enroll Face…" : "Enroll Face…"
+        }
         enrollItem.isEnabled = !isEnrolling && !isCheckingNow
 
-        let enrolled = status.ownerEnrolled || KeychainStore.hasOwnerProfile()
+        clearEnrollmentItem.isHidden = !enrolled
         clearEnrollmentItem.isEnabled = enrolled && !isEnrolling
 
+        // Camera Fallback
         cameraFallbackItem.state = status.cameraFallbackEnabled ? .on : .off
-        audioGuardItem.state = engine.config.keepAwakeWhileAudioPlaying ? .on : .off
-        startAtLoginItem.state = LaunchAgentManager.isInstalled ? .on : .off
+
+        // Start at Login / Remove from Login Items
+        startAtLoginItem.state = .off
+        startAtLoginItem.title = LaunchAgentManager.isInstalled ? "Remove from Login Items" : "Start at Login"
     }
 
     private func updateStatusIcon(for state: EngineState) {
@@ -167,25 +235,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         switch state {
         case .monitoring:
             symbolName = "eye"
-            accessibilityLabel = "Perceptor: Monitoring"
+            accessibilityLabel = "Perceptor is Running"
         case .holdingAwake:
             symbolName = "eye.fill"
-            accessibilityLabel = "Perceptor: Keeping Display Awake"
+            accessibilityLabel = "Perceptor is Running"
         case .paused:
             symbolName = "eye.slash"
-            accessibilityLabel = "Perceptor: Paused"
+            accessibilityLabel = "Perceptor is Inactive"
         case .dormantNeverSleep:
             symbolName = "moon.zzz"
-            accessibilityLabel = "Perceptor: Dormant (Display Sleep is Never)"
-        case .noCameraClamshell:
+            accessibilityLabel = "Perceptor is Inactive"
+        case .noCameraClamshell, .needsPermission, .needsEnrollment:
             symbolName = "eye.trianglebadge.exclamationmark"
-            accessibilityLabel = "Perceptor: No Camera in Clamshell"
-        case .needsPermission:
-            symbolName = "eye.trianglebadge.exclamationmark"
-            accessibilityLabel = "Perceptor: Camera Permission Needed"
-        case .needsEnrollment:
-            symbolName = "eye.trianglebadge.exclamationmark"
-            accessibilityLabel = "Perceptor: Face Enrollment Needed"
+            accessibilityLabel = "Perceptor is Inactive"
         }
 
         guard let button = statusItem.button else { return }
@@ -199,91 +261,31 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         button.toolTip = accessibilityLabel
     }
 
-    private func formatStatusHeadline(_ status: EngineStatus) -> String {
-        let modeLabel = status.mode == .clamshell ? "Clamshell" : "Laptop"
-        switch status.state {
-        case .monitoring:
-            if let cam = status.activeCameraName, !cam.isEmpty {
-                return "Active • \(modeLabel) • \(cam)"
-            }
-            if !status.cameraFallbackEnabled {
-                return "Active • \(modeLabel) • Sensors Only"
-            }
-            return "Active • \(modeLabel)"
-        case .holdingAwake:
-            if status.manualKeepAwake {
-                return "Keeping Awake • Manual Override"
-            }
-            if let cam = status.activeCameraName, !cam.isEmpty {
-                return "Keeping Awake • \(modeLabel) • \(cam)"
-            }
-            return "Keeping Awake • \(modeLabel)"
-        case .paused:
-            return "Paused • \(modeLabel)"
-        case .dormantNeverSleep:
-            return "Dormant • Display Sleep is Never"
-        case .noCameraClamshell:
-            return "Paused — No camera in clamshell"
-        case .needsPermission:
-            return "Action Needed — Grant Camera Access"
-        case .needsEnrollment:
-            return "Action Needed — Enroll Your Face"
-        }
-    }
-
-    private func formatDetailLine(_ status: EngineStatus) -> String {
+    private func simpleCheckResult(_ status: EngineStatus) -> String {
         if status.state == .dormantNeverSleep {
-            return "No checks scheduled • \(status.powerSource)"
+            return "Display sleep off"
         }
-        var parts: [String] = []
-        if status.lastCheckAt != nil || !status.lastCheckDetail.isEmpty {
-            let signalTitle = humanSignalName(status.lastSignal)
-            if status.lastCheckDetail.isEmpty {
-                parts.append("Last: \(signalTitle)")
-            } else {
-                parts.append("Last: \(signalTitle) (\(status.lastCheckDetail))")
-            }
-        } else {
-            let idle = formatDuration(status.hidIdleSeconds)
-            let sleep = status.displaySleepSeconds > 0 ? formatDuration(status.displaySleepSeconds) : "Never"
-            parts.append("Idle \(idle) / \(sleep) • \(status.powerSource)")
+        guard status.lastCheckAt != nil || status.lastSignal != .idle else {
+            return "None"
         }
-
-        if let next = status.nextCheckInSeconds, next > 0, !status.paused {
-            parts.append("Next in \(formatDuration(next))")
-        }
-        return parts.joined(separator: " • ")
-    }
-
-    private func humanSignalName(_ signal: CheckSignal) -> String {
-        switch signal {
+        switch status.lastSignal {
         case .trackpad: return "Trackpad"
-        case .imu: return "IMU Motion"
+        case .imu: return "Motion"
         case .vision: return "Vision"
-        case .audio: return "Audio Playing"
-        case .manualOverride: return "Manual"
-        case .idle: return "Idle"
-        case .externalAssertion: return "App Keeping Awake"
-        case .locked: return "Screen Locked"
-        case .displayAsleep: return "Display Asleep"
-        case .noCameraClamshell: return "No Camera"
-        case .cameraPermissionDenied: return "No Permission"
-        case .ownerNotEnrolled: return "Not Enrolled"
-        case .cameraInUse: return "Camera In Use"
+        case .audio: return "Audio"
+        case .manualOverride: return "Keep Awake"
+        case .idle: return "None"
+        case .externalAssertion: return "App keeping awake"
+        case .locked: return "Screen locked"
+        case .displayAsleep: return "Display asleep"
+        case .noCameraClamshell: return "No camera"
+        case .cameraPermissionDenied: return "Permission needed"
+        case .ownerNotEnrolled: return "Face not enrolled"
+        case .cameraInUse: return "Camera in use"
         case .paused: return "Paused"
-        case .neverSleep: return "Display Sleep Never"
-        case .error: return "Error"
+        case .neverSleep: return "Display sleep off"
+        case .error: return "Failed"
         }
-    }
-
-    private func formatDuration(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
-        let mins = total / 60
-        let secs = total % 60
-        if mins > 0 {
-            return "\(mins)m \(secs)s"
-        }
-        return "\(secs)s"
     }
 
     // MARK: - Actions
@@ -296,6 +298,29 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleManualKeepAwake() {
+        let currentlyEnabled = engine.config.manualKeepAwake
+        if !currentlyEnabled {
+            let suppressed = UserDefaults.standard.bool(forKey: Self.suppressKeepAwakeAlertKey)
+            if !suppressed {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = "Keep Awake"
+                alert.informativeText = "Perceptor will keep your Mac awake until you manually turn this option off."
+                alert.addButton(withTitle: "Continue")
+                alert.addButton(withTitle: "Cancel")
+                alert.showsSuppressionButton = true
+                alert.suppressionButton?.title = "Don't show this again"
+                alert.suppressionButton?.state = .on
+
+                let response = alert.runModal()
+                guard response == .alertFirstButtonReturn else { return }
+                if alert.suppressionButton?.state == .on {
+                    UserDefaults.standard.set(true, forKey: Self.suppressKeepAwakeAlertKey)
+                }
+            }
+        }
+
         engine.updateConfig { cfg in
             cfg.manualKeepAwake.toggle()
         }
@@ -318,6 +343,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleOwnerOnly() {
+        guard KeychainStore.hasOwnerProfile() else { return }
         engine.updateConfig { cfg in
             cfg.ownerOnly.toggle()
         }
@@ -343,6 +369,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         workQueue.async { [weak self] in
             guard let self else { return }
             let response = self.visionRunner.runEnroll(samples: 5)
+            if response.success {
+                self.engine.updateConfig { cfg in
+                    cfg.ownerOnly = true
+                }
+            }
             self.engine.handleTopologyChange()
             let updated = self.engine.currentStatus()
 
@@ -356,7 +387,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                     resultAlert.alertStyle = .informational
                     resultAlert.messageText = "Face Enrolled Successfully"
                     let cam = response.cameraName ?? "selected camera"
-                    resultAlert.informativeText = "Captured \(response.sampleCount) local feature vectors using \(cam). Zero images were written to disk.\n\nOwner-Only (\"Detect Me\") is ready."
+                    resultAlert.informativeText = "Captured \(response.sampleCount) local feature vectors using \(cam). Zero images were written to disk.\n\nOwner Only is ready."
                 } else {
                     resultAlert.alertStyle = .warning
                     resultAlert.messageText = "Enrollment Failed"
@@ -371,6 +402,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func clearEnrollment() {
         do {
             try KeychainStore.deleteOwnerProfile()
+            engine.updateConfig { cfg in
+                cfg.ownerOnly = false
+            }
             engine.handleTopologyChange()
             refresh()
         } catch {
