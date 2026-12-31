@@ -7,6 +7,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private let engine: PerceptorEngine
     private let visionRunner: VisionRunner
+    private let updateManager: UpdateManager
     private let statusItem: NSStatusItem
     private let menu: NSMenu
 
@@ -32,9 +33,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let clearEnrollmentItem = NSMenuItem(title: "Clear Enrolled Face", action: #selector(clearEnrollment), keyEquivalent: "")
     private let cameraFallbackItem = NSMenuItem(title: "Camera Fallback", action: #selector(toggleCameraFallback), keyEquivalent: "")
 
-    // App lifecycle
+    // Preferences submenu & Quit
+    private let preferencesMenuItem = NSMenuItem(title: "Preferences", action: nil, keyEquivalent: "")
+    private let preferencesSubmenu = NSMenu(title: "Preferences")
     private let startAtLoginItem = NSMenuItem(title: "Start at Login", action: #selector(toggleStartAtLogin), keyEquivalent: "")
-    private let uninstallItem = NSMenuItem(title: "Uninstall Perceptor…", action: #selector(uninstallApp), keyEquivalent: "")
+    private let autoUpdatesItem = NSMenuItem(title: "Enable Automatic Updates", action: #selector(toggleAutoUpdates), keyEquivalent: "")
+    private let checkForUpdatesItem = NSMenuItem(title: "Check for Updates", action: #selector(checkForUpdates), keyEquivalent: "")
+    private let uninstallItem = NSMenuItem(title: "Uninstall Perceptor", action: #selector(uninstallApp), keyEquivalent: "")
     private let quitItem = NSMenuItem(title: "Quit Perceptor", action: #selector(quitApp), keyEquivalent: "")
 
     private static let nextCheckTimeFormatter: DateFormatter = {
@@ -47,12 +52,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private var isCheckingNow = false
     private var isEnrolling = false
     private var isRequestingPermission = false
+    private var isCheckingForUpdates = false
     private var cameraAuthStatus: Int?
     private let workQueue = DispatchQueue(label: "com.shreyash.perceptor.ui-actions", qos: .userInitiated)
 
-    init(engine: PerceptorEngine, visionRunner: VisionRunner) {
+    init(engine: PerceptorEngine, visionRunner: VisionRunner, updateManager: UpdateManager) {
         self.engine = engine
         self.visionRunner = visionRunner
+        self.updateManager = updateManager
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.menu = NSMenu()
         super.init()
@@ -102,6 +109,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         keepAwakeSubmenu.autoenablesItems = false
         ownerOnlySubmenu.autoenablesItems = false
+        preferencesSubmenu.autoenablesItems = false
 
         statusLineItem.isEnabled = false
         lastCheckLineItem.isEnabled = false
@@ -119,6 +127,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             clearEnrollmentItem,
             cameraFallbackItem,
             startAtLoginItem,
+            autoUpdatesItem,
+            checkForUpdatesItem,
             uninstallItem,
             quitItem,
         ] {
@@ -137,6 +147,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         ownerOnlySubmenu.addItem(clearEnrollmentItem)
         ownerOnlyMenuItem.submenu = ownerOnlySubmenu
 
+        // Preferences submenu (always a submenu)
+        preferencesSubmenu.addItem(startAtLoginItem)
+        preferencesSubmenu.addItem(autoUpdatesItem)
+        preferencesSubmenu.addItem(checkForUpdatesItem)
+        preferencesSubmenu.addItem(.separator())
+        preferencesSubmenu.addItem(uninstallItem)
+        preferencesMenuItem.submenu = preferencesSubmenu
+
         // Main menu
         menu.addItem(statusLineItem)
         menu.addItem(lastCheckLineItem)
@@ -150,8 +168,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(ownerOnlyMenuItem)
         menu.addItem(cameraFallbackItem)
         menu.addItem(.separator())
-        menu.addItem(startAtLoginItem)
-        menu.addItem(uninstallItem)
+        menu.addItem(preferencesMenuItem)
         menu.addItem(quitItem)
     }
 
@@ -236,9 +253,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Camera Fallback
         cameraFallbackItem.state = status.cameraFallbackEnabled ? .on : .off
 
-        // Start at Login / Remove from Login Items
+        // Preferences submenu items
         startAtLoginItem.state = .off
         startAtLoginItem.title = LaunchAgentManager.isInstalled ? "Remove from Login Items" : "Start at Login"
+
+        autoUpdatesItem.state = .off
+        autoUpdatesItem.title = engine.config.autoUpdateEnabled ? "Disable Automatic Updates" : "Enable Automatic Updates"
+
+        checkForUpdatesItem.title = isCheckingForUpdates ? "Checking for Updates…" : "Check for Updates"
+        checkForUpdatesItem.isEnabled = !isCheckingForUpdates
     }
 
     private func updateStatusIcon(for state: EngineState) {
@@ -549,19 +572,41 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func toggleStartAtLogin() {
         do {
             if LaunchAgentManager.isInstalled {
-                try LaunchAgentManager.uninstall()
+                try LaunchAgentManager.removeFromLoginItems()
             } else {
-                try LaunchAgentManager.installAndLoad()
+                try LaunchAgentManager.installForLogin()
             }
             refresh()
         } catch {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "LaunchAgent Update Failed"
+            alert.messageText = "Could Not Update Login Items"
             alert.informativeText = error.localizedDescription
             alert.addButton(withTitle: "OK")
             alert.runModal()
+        }
+    }
+
+    @objc private func toggleAutoUpdates() {
+        var enabled = false
+        engine.updateConfig { cfg in
+            cfg.autoUpdateEnabled.toggle()
+            enabled = cfg.autoUpdateEnabled
+        }
+        updateManager.syncAutomaticUpdatesSchedule(enabled: enabled)
+        refresh()
+    }
+
+    @objc private func checkForUpdates() {
+        guard !isCheckingForUpdates else { return }
+        isCheckingForUpdates = true
+        refresh()
+
+        updateManager.checkForUpdates(interactive: true) { [weak self] _ in
+            guard let self else { return }
+            self.isCheckingForUpdates = false
+            self.refresh()
         }
     }
 

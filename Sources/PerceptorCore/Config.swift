@@ -6,6 +6,7 @@ public struct PerceptorConfig: Codable, Equatable, Sendable {
     public var paused: Bool = false
     public var manualKeepAwake: Bool = false
     public var keepAwakeWhileAudioPlaying: Bool = false
+    public var autoUpdateEnabled: Bool = false
     public var leadTimeSeconds: Double = 15.0
     public var maxYawDegrees: Double = 30.0
     public var maxPitchDegrees: Double = 25.0
@@ -24,6 +25,7 @@ public struct PerceptorConfig: Codable, Equatable, Sendable {
         paused: Bool = false,
         manualKeepAwake: Bool = false,
         keepAwakeWhileAudioPlaying: Bool = false,
+        autoUpdateEnabled: Bool = false,
         leadTimeSeconds: Double = 15.0,
         maxYawDegrees: Double = 30.0,
         maxPitchDegrees: Double = 25.0,
@@ -41,6 +43,7 @@ public struct PerceptorConfig: Codable, Equatable, Sendable {
         self.paused = paused
         self.manualKeepAwake = manualKeepAwake
         self.keepAwakeWhileAudioPlaying = keepAwakeWhileAudioPlaying
+        self.autoUpdateEnabled = autoUpdateEnabled
         self.leadTimeSeconds = leadTimeSeconds
         self.maxYawDegrees = maxYawDegrees
         self.maxPitchDegrees = maxPitchDegrees
@@ -62,6 +65,7 @@ public struct PerceptorConfig: Codable, Equatable, Sendable {
         self.paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? defaults.paused
         self.manualKeepAwake = try container.decodeIfPresent(Bool.self, forKey: .manualKeepAwake) ?? defaults.manualKeepAwake
         self.keepAwakeWhileAudioPlaying = try container.decodeIfPresent(Bool.self, forKey: .keepAwakeWhileAudioPlaying) ?? defaults.keepAwakeWhileAudioPlaying
+        self.autoUpdateEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoUpdateEnabled) ?? defaults.autoUpdateEnabled
         self.leadTimeSeconds = try container.decodeIfPresent(Double.self, forKey: .leadTimeSeconds) ?? defaults.leadTimeSeconds
         self.maxYawDegrees = try container.decodeIfPresent(Double.self, forKey: .maxYawDegrees) ?? defaults.maxYawDegrees
         self.maxPitchDegrees = try container.decodeIfPresent(Double.self, forKey: .maxPitchDegrees) ?? defaults.maxPitchDegrees

@@ -46,7 +46,8 @@ enum LaunchAgentManager {
         return candidates[0]
     }
 
-    static func installAndLoad(executablePath: String? = nil) throws {
+    /// Writes the LaunchAgent plist so macOS starts Perceptor at login without spawning a duplicate instance now.
+    static func installForLogin(executablePath: String? = nil) throws {
         let execPath = executablePath ?? resolveAppExecutablePath()
         let fm = FileManager.default
         let agentsDir = plistURL.deletingLastPathComponent()
@@ -60,10 +61,8 @@ enum LaunchAgentManager {
             "Label": label,
             "ProgramArguments": [execPath],
             "RunAtLoad": true,
-            "KeepAlive": [
-                "SuccessfulExit": false,
-            ],
-            "ProcessType": "Background",
+            "KeepAlive": false,
+            "ProcessType": "Interactive",
             "StandardOutPath": logDir.appendingPathComponent("perceptor.out.log").path,
             "StandardErrorPath": logDir.appendingPathComponent("perceptor.err.log").path,
         ]
@@ -74,24 +73,29 @@ enum LaunchAgentManager {
             options: 0
         )
         try data.write(to: plistURL, options: .atomic)
+    }
 
-        let uid = getuid()
-        _ = runLaunchctl(["bootout", "gui/\(uid)/\(label)"])
-        let status = runLaunchctl(["bootstrap", "gui/\(uid)", plistURL.path])
-        if status != 0 {
-            _ = runLaunchctl(["load", "-w", plistURL.path])
+    /// Removes the LaunchAgent plist so Perceptor will no longer start at login (without killing the active session).
+    static func removeFromLoginItems() throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: plistURL.path) {
+            try fm.removeItem(at: plistURL)
+        }
+        // Only bootout if we are not the process currently owned by launchd
+        if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] != label {
+            let uid = getuid()
+            _ = runLaunchctl(["bootout", "gui/\(uid)/\(label)"])
         }
     }
 
+    /// Full stop + remove used during Uninstall.
     static func uninstall() throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: plistURL.path) {
+            try fm.removeItem(at: plistURL)
+        }
         let uid = getuid()
-        let status = runLaunchctl(["bootout", "gui/\(uid)/\(label)"])
-        if status != 0, FileManager.default.fileExists(atPath: plistURL.path) {
-            _ = runLaunchctl(["unload", "-w", plistURL.path])
-        }
-        if FileManager.default.fileExists(atPath: plistURL.path) {
-            try FileManager.default.removeItem(at: plistURL)
-        }
+        _ = runLaunchctl(["bootout", "gui/\(uid)/\(label)"])
     }
 
     @discardableResult

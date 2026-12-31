@@ -50,7 +50,7 @@ make test          # Run PerceptorCore unit tests
 
 ### Option 1: Uninstall from the Menu Bar (Recommended)
 
-1. Click the **Perceptor icon** in your menu bar → **Uninstall Perceptor…** → **Uninstall**.
+1. Click the **Perceptor icon** in your menu bar → **Preferences → Uninstall Perceptor** → **Uninstall**.
 
 This stops Perceptor, removes Login Items, deletes your local settings and enrolled face vectors, resets camera permissions, removes the CLI symlink, and moves `Perceptor.app` to the Trash.
 
@@ -88,7 +88,7 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 
 ## Privacy & Battery Guarantees (Measured on Apple M4 Pro)
 
-- **100% Local & Zero Network**: Zero `URLSession`, sockets, or network code anywhere in the codebase.
+- **100% Local & Zero Background Network**: Sensor and Vision modules contain zero network code. Perceptor never sends telemetry or camera data anywhere, and only checks GitHub Releases if you explicitly click **Check for Updates** or enable **Automatic Updates** under **Preferences**.
 - **Zero Photos Saved**: No JPEG/PNG encoding or image disk writes. Every `CVPixelBuffer` is explicitly `memset`-zeroed in RAM before exiting. Owner enrollment stores only 768-dimensional Vision FeaturePrint vectors strictly locally in `~/Library/Application Support/Perceptor/owner-profile.json` (`0600` permissions, zero network, zero iCloud, zero Keychain ACL popups).
 - **Upfront Permissions Only**: Camera access is requested once at launch / setup (`perceptor setup` or `Grant Camera Access…`) — background checks never interrupt you with permission dialogs mid-reading.
 - **Isolated Memory Footprint**: `Perceptor.app` and `PerceptorCore` do **not** link `AVFoundation` or `Vision`. CoreMediaIO/Vision memory (~25–144 MB) lives strictly inside the ephemeral `perceptor-vision` subprocess and disappears the instant a check finishes, keeping `Perceptor.app` lightweight and idle at **~0.0% CPU**.
@@ -108,7 +108,7 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 - **Outlined dome + outlined bar** — Inactive (paused or macOS Display Sleep set to Never)
 - **Outlined icon + dot** — Inactive (no wired camera in clamshell, camera permission needed, or face enrollment needed)
 
-From the menu bar dropdown you can see `Perceptor is Running` / `Perceptor is Inactive`, the last check result, and the next scheduled check time, plus **Pause/Resume Perceptor**, **Keep Awake** (`Keep Awake` / `While Audio is Playing`), **Run Perceptor Now**, **Owner Only** (`Enable Owner Only`, `Enroll/Re-enroll Face…`, `Clear Enrolled Face`), **Camera Fallback**, and **Start at Login** / **Remove from Login Items**.
+From the menu bar dropdown you can see `Perceptor is Running` / `Perceptor is Inactive`, the last check result, and the next scheduled check time, plus **Pause/Resume Perceptor**, **Keep Awake** (`Keep Awake` / `While Audio is Playing`), **Run Perceptor Now**, **Enable Owner Only** / **Owner Only** (`Enable Owner Only`, `Re-enroll Face…`, `Clear Enrolled Face`), **Camera Fallback**, and **Preferences** (`Start at Login` / `Remove from Login Items` enabled by default, `Enable/Disable Automatic Updates`, `Check for Updates`, and `Uninstall Perceptor`).
 
 ---
 
