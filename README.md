@@ -14,10 +14,12 @@ Requires **macOS 14+** on **Apple Silicon (M2–M4+)**.
 
 1. [**Download Perceptor for Apple Silicon (.dmg)**](https://github.com/shreyash-chonkie/perceptor/releases/latest/download/Perceptor-arm64.dmg)
 2. Open `Perceptor-arm64.dmg` and drag **Perceptor** into **Applications**.
-3. Because Perceptor is open-source and ad-hoc signed (not notarized with a paid Apple Developer ID), clear the browser download quarantine once before first launch:
-   ```bash
-   xattr -cr /Applications/Perceptor.app
-   ```
+3. Because Perceptor is open-source and ad-hoc signed (not notarized with a paid Apple Developer ID), allow first launch via either:
+   - **System Settings (no Terminal):** Open **Perceptor** from Applications → click **Done** → open **System Settings → Privacy & Security** → scroll down to **Security** → click **Open Anyway**.
+   - **Or Terminal (before first launch):**
+     ```bash
+     xattr -cr /Applications/Perceptor.app
+     ```
 4. Open **Perceptor** from Applications, click **Allow** on the one-time camera prompt, and click the **Perceptor icon** in your menu bar → **Owner Only → Enroll Face…** (takes 3 seconds; zero photos saved).
 
 ### Option 2: Install via `curl`

@@ -62,7 +62,7 @@ tell application "Finder"
         set current view of container window to icon view
         set toolbar visible of container window to false
         set statusbar visible of container window to false
-        set the bounds of container window to {200, 120, 860, 548}
+        set the bounds of container window to {200, 100, 860, 598}
         set theViewOptions to the icon view options of container window
         set arrangement of theViewOptions to not arranged
         set icon size of theViewOptions to 128
@@ -70,8 +70,8 @@ tell application "Finder"
         if exists file ".background:background.png" then
             set background picture of theViewOptions to file ".background:background.png"
         end if
-        set position of item "Perceptor.app" of container window to {175, 190}
-        set position of item "Applications" of container window to {485, 190}
+        set position of item "Perceptor.app" of container window to {175, 175}
+        set position of item "Applications" of container window to {485, 175}
         update without registering applications
         delay 1.2
         close
