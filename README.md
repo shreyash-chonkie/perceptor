@@ -88,7 +88,7 @@ While you are typing, scrolling, or moving the mouse, Perceptor sleeps on a sing
 
 ## Privacy & Battery Guarantees (Measured on Apple M4 Pro)
 
-- **100% Local & Zero Background Network**: Sensor and Vision modules contain zero network code. Perceptor never sends telemetry or camera data anywhere, and only checks GitHub Releases if you explicitly click **Check for Updates** or enable **Automatic Updates** under **Preferences**.
+- **100% Local Processing**: Sensor and Vision modules contain zero network code. Perceptor never sends telemetry or camera data anywhere — the only external request is checking GitHub Releases for updates when Automatic Updates (on by default, toggleable under **Preferences**) or **Check for Updates** is used.
 - **Zero Photos Saved**: No JPEG/PNG encoding or image disk writes. Every `CVPixelBuffer` is explicitly `memset`-zeroed in RAM before exiting. Owner enrollment stores only 768-dimensional Vision FeaturePrint vectors strictly locally in `~/Library/Application Support/Perceptor/owner-profile.json` (`0600` permissions, zero network, zero iCloud, zero Keychain ACL popups).
 - **Upfront Permissions Only**: Camera access is requested once at launch / setup (`perceptor setup` or `Grant Camera Access…`) — background checks never interrupt you with permission dialogs mid-reading.
 - **Isolated Memory Footprint**: `Perceptor.app` and `PerceptorCore` do **not** link `AVFoundation` or `Vision`. CoreMediaIO/Vision memory (~25–144 MB) lives strictly inside the ephemeral `perceptor-vision` subprocess and disappears the instant a check finishes, keeping `Perceptor.app` lightweight and idle at **~0.0% CPU**.

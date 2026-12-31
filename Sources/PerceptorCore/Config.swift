@@ -6,7 +6,7 @@ public struct PerceptorConfig: Codable, Equatable, Sendable {
     public var paused: Bool = false
     public var manualKeepAwake: Bool = false
     public var keepAwakeWhileAudioPlaying: Bool = false
-    public var autoUpdateEnabled: Bool = false
+    public var autoUpdateEnabled: Bool = true
     public var leadTimeSeconds: Double = 15.0
     public var maxYawDegrees: Double = 30.0
     public var maxPitchDegrees: Double = 25.0
@@ -25,7 +25,7 @@ public struct PerceptorConfig: Codable, Equatable, Sendable {
         paused: Bool = false,
         manualKeepAwake: Bool = false,
         keepAwakeWhileAudioPlaying: Bool = false,
-        autoUpdateEnabled: Bool = false,
+        autoUpdateEnabled: Bool = true,
         leadTimeSeconds: Double = 15.0,
         maxYawDegrees: Double = 30.0,
         maxPitchDegrees: Double = 25.0,
