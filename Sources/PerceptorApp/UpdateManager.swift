@@ -18,11 +18,14 @@ enum UpdateCheckOutcome {
 final class UpdateManager {
     private static let latestReleaseAPI = URL(string: "https://api.github.com/repos/shreyash-chonkie/perceptor/releases/latest")!
     private static let fallbackZipURL = URL(string: "https://github.com/shreyash-chonkie/perceptor/releases/latest/download/Perceptor-arm64.zip")!
+    private static let lastUpdateCheckKey = "com.shreyash.perceptor.lastUpdateCheckAt"
     private static let checkIntervalSeconds: TimeInterval = 24 * 60 * 60
+    private static let wakeCatchUpDelaySeconds: TimeInterval = 15.0
 
     private let engine: PerceptorEngine
     private let queue = DispatchQueue(label: "com.shreyash.perceptor.updater", qos: .utility)
     private var timer: DispatchSourceTimer?
+    private var wakeWorkItem: DispatchWorkItem?
     private var isChecking = false
 
     init(engine: PerceptorEngine) {
@@ -45,11 +48,40 @@ final class UpdateManager {
         }
     }
 
+    private var lastUpdateCheckDate: Date? {
+        get {
+            let ts = UserDefaults.standard.double(forKey: Self.lastUpdateCheckKey)
+            return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        }
+        set {
+            if let date = newValue {
+                UserDefaults.standard.set(date.timeIntervalSince1970, forKey: Self.lastUpdateCheckKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.lastUpdateCheckKey)
+            }
+        }
+    }
+
+    private func secondsUntilNextWallClockCheck(now: Date = Date()) -> TimeInterval {
+        guard let last = lastUpdateCheckDate else {
+            return 0.0
+        }
+        let elapsed = max(0.0, now.timeIntervalSince(last))
+        return max(0.0, Self.checkIntervalSeconds - elapsed)
+    }
+
     private func startAutomaticChecks() {
         stopAutomaticChecks()
+        let initialDelay = max(30.0, secondsUntilNextWallClockCheck())
+        scheduleTimer(after: initialDelay)
+    }
+
+    private func scheduleTimer(after delay: TimeInterval) {
+        timer?.setEventHandler {}
+        timer?.cancel()
         let newTimer = DispatchSource.makeTimerSource(queue: queue)
         newTimer.schedule(
-            deadline: .now() + 30.0,
+            deadline: .now() + max(15.0, delay),
             repeating: Self.checkIntervalSeconds,
             leeway: .seconds(60)
         )
@@ -60,7 +92,33 @@ final class UpdateManager {
         timer = newTimer
     }
 
+    /// Called on system wake from sleep. If >= 24 wall-clock hours elapsed while asleep,
+    /// triggers a catch-up update check ~15s after wake so Wi-Fi has time to reconnect.
+    func handleSystemWake() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard self.engine.config.autoUpdateEnabled else { return }
+
+            let remaining = self.secondsUntilNextWallClockCheck()
+            if remaining <= 0.0 {
+                self.wakeWorkItem?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.engine.config.autoUpdateEnabled else { return }
+                    self.checkForUpdates(interactive: false, completion: nil)
+                }
+                self.wakeWorkItem = work
+                self.queue.asyncAfter(deadline: .now() + Self.wakeCatchUpDelaySeconds, execute: work)
+                self.scheduleTimer(after: Self.checkIntervalSeconds)
+            } else {
+                // Re-align timer to accurate remaining wall-clock time after sleep
+                self.scheduleTimer(after: remaining)
+            }
+        }
+    }
+
     func stopAutomaticChecks() {
+        wakeWorkItem?.cancel()
+        wakeWorkItem = nil
         timer?.setEventHandler {}
         timer?.cancel()
         timer = nil
@@ -74,6 +132,14 @@ final class UpdateManager {
 
             let outcome = self.fetchLatestRelease()
             self.isChecking = false
+
+            // Persist wall-clock timestamp on any successful check (leave unset on transient network failure)
+            switch outcome {
+            case .updateAvailable, .upToDate:
+                self.lastUpdateCheckDate = Date()
+            case .failed:
+                break
+            }
 
             DispatchQueue.main.async {
                 completion?(outcome)

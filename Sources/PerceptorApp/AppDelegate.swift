@@ -148,8 +148,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.didWakeNotification,
         ]
         for name in wsNames {
-            let token = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            let token = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 self?.handleTopologyEvent()
+                if note.name == NSWorkspace.didWakeNotification {
+                    self?.updateManager.handleSystemWake()
+                }
             }
             workspaceObservers.append(token)
         }
